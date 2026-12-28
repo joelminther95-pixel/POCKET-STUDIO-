@@ -1,7 +1,6 @@
 name: Pocket Studio · IPA und Starttest
 on:
-  push:
-    branches: [ci/ipa-launch-26]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -11,6 +10,7 @@ jobs:
       github.repository == 'joelminther95-pixel/POCKET-STUDIO-' &&
       github.event.repository.visibility == 'public' &&
       github.event.repository.private == false &&
+      github.ref == 'refs/heads/main' &&
       github.run_attempt == '1'
     runs-on: macos-15-intel
     timeout-minutes: 30
@@ -35,7 +35,7 @@ jobs:
           mkdir Payload
           ditto Device/Build/Products/Release-iphoneos/PocketStudio.app Payload/PocketStudio.app
           test "$(plutil -extract CFBundleSupportedPlatforms.0 raw Payload/PocketStudio.app/Info.plist)" = iPhoneOS
-          xcrun lipo -verify_arch arm64 Payload/PocketStudio.app/PocketStudio
+          xcrun lipo Payload/PocketStudio.app/PocketStudio -verify_arch arm64
           ditto -c -k --keepParent Payload PocketStudio-unsigned.ipa
           unzip -tq PocketStudio-unsigned.ipa
       - name: IPA im unveröffentlichten GitHub-Entwurf sichern
