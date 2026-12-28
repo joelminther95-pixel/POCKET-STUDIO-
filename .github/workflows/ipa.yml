@@ -1,0 +1,72 @@
+name: Pocket Studio · IPA und Starttest
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  launch:
+    if: >-
+      github.server_url == 'https://github.com' &&
+      github.repository == 'joelminther95-pixel/POCKET-STUDIO-' &&
+      github.event.repository.visibility == 'public' &&
+      github.event.repository.private == false &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == '1'
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Xcode 26 auswählen
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR="$(python3 Checks/ci.py xcode)"
+          xcodebuild -version | grep -E '^Xcode 26([.]|$)'
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+      - name: iPhone-App bauen und unsignierte IPA prüfen
+        id: ipa
+        run: |
+          set -euo pipefail
+          xcodebuild build -project PocketStudio.xcodeproj -scheme PocketStudio \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/Device" CODE_SIGNING_ALLOWED=NO
+          cd "$RUNNER_TEMP"
+          mkdir Payload
+          ditto Device/Build/Products/Release-iphoneos/PocketStudio.app Payload/PocketStudio.app
+          test "$(plutil -extract CFBundleSupportedPlatforms.0 raw Payload/PocketStudio.app/Info.plist)" = iPhoneOS
+          xcrun lipo Payload/PocketStudio.app/PocketStudio -verify_arch arm64
+          ditto -c -k --keepParent Payload PocketStudio-unsigned.ipa
+          unzip -tq PocketStudio-unsigned.ipa
+      - name: IPA im unveröffentlichten GitHub-Entwurf sichern
+        if: steps.ipa.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "ipa-test-$GITHUB_RUN_ID" "$RUNNER_TEMP/PocketStudio-unsigned.ipa" \
+            --draft --target "$GITHUB_SHA" --title "Pocket Studio · unsignierter Gerätebuild" \
+            --notes "Erfordert Apple-Signierung vor der Installation auf einem iPhone."
+      - name: Simulator-App bauen, installieren und Start prüfen
+        if: success() || failure()
+        run: |
+          set -euo pipefail
+          udid="$(xcrun simctl list devices available -j | python3 Checks/ci.py iphone)"
+          xcodebuild build-for-testing -project PocketStudio.xcodeproj -scheme PocketStudio \
+            -configuration Debug -destination "platform=iOS Simulator,id=$udid" \
+            -derivedDataPath "$RUNNER_TEMP/Simulator" CODE_SIGNING_ALLOWED=NO
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl install "$udid" "$RUNNER_TEMP/Simulator/Build/Products/Debug-iphonesimulator/PocketStudio.app"
+          launched="$(xcrun simctl launch "$udid" studio.pocket.creator)"
+          echo "$launched"
+          sleep 8
+          ps -p "${launched##* }" -o comm= | grep PocketStudio
+          xcrun simctl terminate "$udid" studio.pocket.creator
+          echo "SIMULATOR_ID=$udid" >> "$GITHUB_ENV"
+      - name: MP4-Test
+        run: |
+          set -euo pipefail
+          xcodebuild test-without-building -project PocketStudio.xcodeproj -scheme PocketStudio \
+            -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+            -derivedDataPath "$RUNNER_TEMP/Simulator" -resultBundlePath "$RUNNER_TEMP/Result.xcresult" \
+            -parallel-testing-enabled NO -only-testing:PocketStudioTests/StudioTests CODE_SIGNING_ALLOWED=NO
+          xcrun xcresulttool get test-results tests --path "$RUNNER_TEMP/Result.xcresult" | python3 Checks/ci.py verify
