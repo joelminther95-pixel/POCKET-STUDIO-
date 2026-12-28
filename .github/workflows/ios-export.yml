@@ -1,6 +1,7 @@
 name: Pocket Studio · iOS 26 MP4
 on:
-  workflow_dispatch:
+  push:
+    branches: [ci/ios26-export-check]
 
 permissions:
   contents: read
@@ -12,7 +13,9 @@ jobs:
     # on missing visibility, private/internal repos and stale event re-runs.
     if: >-
       github.server_url == 'https://github.com' &&
-      github.event_name == 'workflow_dispatch' &&
+      github.event_name == 'push' &&
+      github.repository == 'joelminther95-pixel/POCKET-STUDIO-' &&
+      github.ref == 'refs/heads/ci/ios26-export-check' &&
       github.event.repository.visibility == 'public' &&
       github.event.repository.private == false &&
       github.run_attempt == '1'
