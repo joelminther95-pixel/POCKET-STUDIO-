@@ -1,7 +1,6 @@
 name: Pocket Studio · IPA und Starttest
 on:
-  push:
-    branches: [ci/ipa-launch-26]
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -11,7 +10,7 @@ jobs:
       github.repository == 'joelminther95-pixel/POCKET-STUDIO-' &&
       github.event.repository.visibility == 'public' &&
       github.event.repository.private == false &&
-      github.ref == 'refs/heads/ci/ipa-launch-26' &&
+      github.ref == 'refs/heads/main' &&
       github.run_attempt == '1'
     runs-on: macos-15-intel
     timeout-minutes: 30
