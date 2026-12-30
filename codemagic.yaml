@@ -1,0 +1,65 @@
+# Manual build only. Check remaining personal M2 minutes before starting.
+workflows:
+  pocket-unsigned:
+    name: Pocket Studio - IPA ohne Signierung
+    instance_type: mac_mini_m2
+    max_build_duration: 20
+    environment:
+      xcode: "26.3"
+    scripts:
+      - name: iPhone Release ohne Apple-Zertifikat bauen
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          mkdir -p output
+          xcodebuild -version | grep -E '^Xcode 26([.]|$)'
+          xcodebuild build -project PocketStudio.xcodeproj -scheme PocketStudio \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath "$CM_BUILD_DIR/build/Device" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            2>&1 | tee output/iphone.log
+      - name: ARM64 prüfen und unsignierte IPA packen
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          app="build/Device/Build/Products/Release-iphoneos/PocketStudio.app"
+          test "$(plutil -extract CFBundleSupportedPlatforms.0 raw "$app/Info.plist")" = iPhoneOS
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = studio.pocket.creator
+          xcrun lipo "$app/PocketStudio" -verify_arch arm64
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          mkdir "$stage/Payload"
+          ditto "$app" "$stage/Payload/PocketStudio.app"
+          ditto -c -k --keepParent "$stage/Payload" output/PocketStudio-unsigned.ipa
+          cd output
+          unzip -tq PocketStudio-unsigned.ipa
+          unzip -Z1 PocketStudio-unsigned.ipa | grep -Fx 'Payload/PocketStudio.app/PocketStudio'
+          shasum -a 256 PocketStudio-unsigned.ipa > PocketStudio-unsigned.ipa.sha256
+      - name: iOS 26 - App starten und MP4 mit AVFoundation exportieren
+        script: |
+          #!/bin/bash
+          set -euo pipefail
+          udid="$(xcrun simctl list devices available -j | python3 Checks/ci.py iphone)"
+          args=(-project PocketStudio.xcodeproj -scheme PocketStudio -configuration Debug
+                -destination "platform=iOS Simulator,id=$udid"
+                -derivedDataPath "$CM_BUILD_DIR/build/Simulator" CODE_SIGNING_ALLOWED=NO)
+          xcrun simctl bootstatus "$udid" -b
+          xcodebuild build-for-testing "${args[@]}" 2>&1 | tee output/simulator.log
+          xcrun simctl install "$udid" build/Simulator/Build/Products/Debug-iphonesimulator/PocketStudio.app
+          launched="$(xcrun simctl launch "$udid" studio.pocket.creator)"
+          echo "$launched"
+          sleep 8
+          ps -p "${launched##* }" -o comm= | grep PocketStudio
+          xcrun simctl io "$udid" screenshot output/start.png
+          xcrun simctl terminate "$udid" studio.pocket.creator
+          xcodebuild test-without-building "${args[@]}" -parallel-testing-enabled NO \
+            -only-testing:PocketStudioTests/StudioTests -resultBundlePath build/Tests.xcresult \
+            2>&1 | tee output/tests.log
+          xcrun xcresulttool get test-results tests --path build/Tests.xcresult \
+            | tee output/results.json | python3 Checks/ci.py verify
+    artifacts:
+      - output/PocketStudio-unsigned.ipa
+      - output/PocketStudio-unsigned.ipa.sha256
+      - output/*.log
+      - output/start.png
+      - output/results.json
