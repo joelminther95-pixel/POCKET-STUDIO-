@@ -28,14 +28,20 @@ struct ClipPanel: View {
   var body: some View {
     Form {
       Section("Quellbereich · Sekunden") {
-        Adjust("Anfang", $clip.lower, 0...max(0, clip.upper - 0.05))
+        Adjust(
+          "Anfang", $clip.lower,
+          (clip.sourceStart ?? 0)...max(clip.sourceStart ?? 0, clip.upper - 0.05))
         Adjust("Ende", $clip.upper, min(clip.length, clip.lower + 0.05)...clip.length)
         Adjust("Tempo ×", $clip.speed, 0.25...4)
         Adjust("Lautstärke", $clip.volume, 0...1)
       }
       Section("Bild und Keyframes") {
         Toggle("Ganzes Bild einpassen", isOn: $clip.fit)
-        Adjust("Fokus horizontal", $clip.focus, 0...1)
+        if clip.focusPath != nil {
+          Button("Automatische Verfolgung lösen") { clip.focusPath = nil }
+        } else {
+          Adjust("Fokus horizontal", $clip.focus, 0...1)
+        }
         Adjust("Zoom am Anfang", $clip.zoom, 1...3)
         Adjust("Zoom am Ende", $clip.endZoom, 1...3)
         Toggle("Schwarzblende", isOn: $clip.fade)
@@ -145,6 +151,8 @@ struct Plan: Identifiable {
   var detail: String
 }
 struct AutoPanel: View {
+  @EnvironmentObject var account: Account
+  var action: Action { options.captionsOnly ? .captions : options.shorts ? .shorts : .cut }
   var movie: Movie
   var folder: URL
   @Environment(\.modelContext) var context
@@ -194,6 +202,7 @@ struct AutoPanel: View {
               Toggle("Schwarze Stille entfernen", isOn: $options.empty)
               Toggle("Füllwörter und Dopplungen entfernen", isOn: $options.fillers)
             }
+            Toggle("Gesicht im Bild halten", isOn: $options.reframing)
             Toggle("Zoom und Stilblenden", isOn: $options.effects)
           }
           languagePicker($lang)
@@ -206,6 +215,8 @@ struct AutoPanel: View {
             ? "Nur Untertitel werden ersetzt. Schnitte, Tempo und weitere Ebenen bleiben erhalten."
             : "Lokale Analyse mit Vision, Tonpegel und optionaler Spracherkennung. Der Vorschlag verwendet die gewählten Quellbereiche bei Originaltempo und ersetzt bestehende Effekte und Ebenen. Rückgängig bleibt möglich."
         ).font(.footnote)
+        Text(account.balance + " · " + account.cost(action) + " pro erfolgreichem Vorschlagspaket")
+          .font(.caption.bold()).foregroundStyle(Color.iris)
         Button("Mit KI bearbeiten", systemImage: "wand.and.stars") { run() }.buttonStyle(
           .glassProminent)
       } else {
@@ -216,6 +227,22 @@ struct AutoPanel: View {
             VStack(alignment: .leading, spacing: 10) {
               Text(p.title).font(.headline)
               Text(p.detail).font(.caption)
+              if !options.captionsOnly {
+                DisclosureGroup("Schnittliste") {
+                  ForEach(p.movie.clips) { clip in
+                    HStack {
+                      Image(systemName: clip.focusPath == nil ? "film" : "person.crop.rectangle")
+                      Text(clip.lower.clock + " – " + clip.upper.clock).monospacedDigit()
+                      Spacer()
+                      if clip.fade {
+                        Image(systemName: "circle.lefthalf.filled").accessibilityLabel(
+                          "Schwarzblende")
+                      }
+                      Text(String(format: "%.2f×", clip.endZoom))
+                    }.font(.caption)
+                  }
+                }
+              }
               HStack {
                 Button("Vorschau") { chosen = p.id }
                 Button("Übernehmen") { commit(p.movie) }
@@ -285,6 +312,7 @@ struct AutoPanel: View {
     progress = 0
     status = "Spracherkennung prüfen"
     job = Task { @MainActor in
+      var ticket: Ticket?
       defer { job = nil }
       do {
         let speech = await Analyzer.speechAvailable(lang)
@@ -302,6 +330,8 @@ struct AutoPanel: View {
           combined = movie
           combined.layers.removeAll { $0.kind == .caption }
         }
+        try Task.checkCancellation()
+        ticket = try await account.reserve(action, project: folder.lastPathComponent)
         let total = movie.clips.count
         for (i, c) in movie.clips.enumerated() {
           try Task.checkCancellation()
@@ -317,7 +347,9 @@ struct AutoPanel: View {
           faces += analysis.samples.filter { $0.face != nil }.count
           scenes += analysis.samples.filter { $0.change > 0.2 }.count
           let length = c.upper - c.lower
-          let source = Clip(file: c.file, length: c.length, lower: c.lower, upper: c.upper)
+          let source = Clip(
+            file: c.file, length: c.length, lower: c.lower, upper: c.upper,
+            sourceStart: c.sourceStart)
           if options.captionsOnly {
             var temp = Movie(style: style)
             analysis.append(source, range: 0..<length, to: &temp, options: options)
@@ -333,7 +365,7 @@ struct AutoPanel: View {
             }
           } else if options.shorts {
             for r in analysis.highlights(length, options.seconds, style) {
-              var short = Movie(style: style)
+              var short = Movie(style: style, assisted: true)
               analysis.append(source, range: r, to: &short, options: options)
               let hook = analysis.words.filter { r.contains($0.start) }.prefix(8).map(\.text)
                 .joined(separator: " ")
@@ -355,6 +387,7 @@ struct AutoPanel: View {
         if options.captionsOnly && count == 0 {
           throw StudioError("Keine Sprache erkannt. Vorhandene Untertitel bleiben erhalten.")
         }
+        combined.assisted = true
         if !options.shorts {
           result.append(
             Plan(
@@ -370,13 +403,23 @@ struct AutoPanel: View {
         if missed > 0 { status += " · \(missed) Audioblöcke ohne erfolgreiches Transkript" }
         if options.shorts && count > 0 { status += " · Titel und Hooks aus dem Transkriptanfang" }
         if options.effects && !options.captionsOnly { status += " · Zoom bis \(style.zoom)×" }
+        guard let ticket, !result.isEmpty else {
+          throw StudioError("Keine geeigneten Vorschläge gefunden.")
+        }
+        try await account.commit(ticket)
         plans = result
         chosen = result.first?.id
-      } catch { if !Task.isCancelled { message = error.localizedDescription } }
+      } catch {
+        account.cancel(ticket)
+        if !Task.isCancelled { message = error.localizedDescription }
+      }
     }
   }
 }
 struct ExportPanel: View {
+  @EnvironmentObject var account: Account
+  @State var receipt = ""
+  @State var saving = false
   var movie: Movie
   var folder: URL
   @State var platform = "TikTok"
@@ -413,15 +456,18 @@ struct ExportPanel: View {
         ProgressView("MP4 rendern", value: progress)
         Button("Abbrechen", role: .cancel) { job?.cancel() }
       } else if let url {
+        if !receipt.isEmpty { Text(receipt).font(.footnote) }
         ShareLink(item: url) { Label("MP4 teilen", systemImage: "square.and.arrow.up") }
-        Button("In Fotos sichern") {
+        Button("In Fotos sichern", systemImage: "photo.badge.arrow.down") {
+          saving = true
           Task {
+            defer { saving = false }
             do {
               try await Files.save(url)
               message = "Video gesichert."
             } catch { message = error.localizedDescription }
           }
-        }
+        }.disabled(saving).buttonStyle(.glassProminent)
         Button("Weitere Version") { self.url = nil }
       } else {
         Picker("Auflösung", selection: $pixels) {
@@ -433,6 +479,13 @@ struct ExportPanel: View {
         Picker("Codec", selection: $hevc) {
           Text("H.264").tag(false)
           Text("HEVC").tag(true)
+        }
+        if !Service.localTest && !account.owner {
+          Text(
+            movie.rewardEligible
+              ? "Manueller Schnitt · +1 Credit bei neuem Material. Der Server prüft Projekt-ID, Dateiprüfsummen und Dauer."
+              : "Kostenloser Export · keine Prämie für unveränderte, ältere oder KI-Projekte."
+          ).font(.footnote)
         }
         Button("MP4 erstellen", systemImage: "square.and.arrow.up") { render() }.buttonStyle(
           .glassProminent)
@@ -462,6 +515,7 @@ struct ExportPanel: View {
   }
   func render() {
     progress = 0
+    receipt = ""
     player.pause()
     job = Task { @MainActor in
       defer { job = nil }
@@ -472,6 +526,11 @@ struct ExportPanel: View {
         }
         url = file
         player.replaceCurrentItem(with: AVPlayerItem(url: file))
+        Task {
+          do { receipt = try await account.reward(movie, folder: folder, output: file) } catch {
+            receipt = "Video fertig. Gutschrift nicht bestätigt: " + error.localizedDescription
+          }
+        }
       } catch { if !Task.isCancelled { message = error.localizedDescription } }
     }
   }

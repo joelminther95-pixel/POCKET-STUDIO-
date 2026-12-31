@@ -13,6 +13,9 @@ TargetAttributes = {
 000000000000000000000003 = {
 TestTargetID = "000000000000000000000002";
 };
+000000000000000000000032 = {
+TestTargetID = "000000000000000000000002";
+};
 };
 };
 buildConfigurationList = "00000000000000000000000A";
@@ -23,16 +26,16 @@ mainGroup = "000000000000000000000004";
 productRefGroup = "000000000000000000000005";
 projectDirPath = "";
 projectRoot = "";
-targets = ("000000000000000000000002","000000000000000000000003",);
+targets = ("000000000000000000000002","000000000000000000000003","000000000000000000000032",);
 };
 000000000000000000000004 = {
 isa = "PBXGroup";
-children = ("000000000000000000000006","000000000000000000000007","000000000000000000000005",);
+children = ("000000000000000000000006","000000000000000000000007","000000000000000000000005","000000000000000000000033",);
 sourceTree = "<group>";
 };
 000000000000000000000005 = {
 isa = "PBXGroup";
-children = ("000000000000000000000008","000000000000000000000009",);
+children = ("000000000000000000000008","000000000000000000000009","000000000000000000000034",);
 name = "Products";
 sourceTree = "<group>";
 };
@@ -51,7 +54,7 @@ targetProxy = "000000000000000000000028";
 000000000000000000000064 = {
 isa = "PBXFileReference";
 lastKnownFileType = "sourcecode.swift";
-path = "Analyzer.swift";
+path = "Accounts.swift";
 sourceTree = "<group>";
 };
 000000000000000000000065 = {
@@ -61,7 +64,7 @@ fileRef = "000000000000000000000064";
 000000000000000000000066 = {
 isa = "PBXFileReference";
 lastKnownFileType = "sourcecode.swift";
-path = "Creator.swift";
+path = "Analyzer.swift";
 sourceTree = "<group>";
 };
 000000000000000000000067 = {
@@ -71,7 +74,7 @@ fileRef = "000000000000000000000066";
 000000000000000000000068 = {
 isa = "PBXFileReference";
 lastKnownFileType = "sourcecode.swift";
-path = "Editor.swift";
+path = "Creator.swift";
 sourceTree = "<group>";
 };
 000000000000000000000069 = {
@@ -81,7 +84,7 @@ fileRef = "000000000000000000000068";
 00000000000000000000006A = {
 isa = "PBXFileReference";
 lastKnownFileType = "sourcecode.swift";
-path = "Engine.swift";
+path = "Editor.swift";
 sourceTree = "<group>";
 };
 00000000000000000000006B = {
@@ -91,7 +94,7 @@ fileRef = "00000000000000000000006A";
 00000000000000000000006C = {
 isa = "PBXFileReference";
 lastKnownFileType = "sourcecode.swift";
-path = "Panels.swift";
+path = "Engine.swift";
 sourceTree = "<group>";
 };
 00000000000000000000006D = {
@@ -101,7 +104,7 @@ fileRef = "00000000000000000000006C";
 00000000000000000000006E = {
 isa = "PBXFileReference";
 lastKnownFileType = "sourcecode.swift";
-path = "Studio.swift";
+path = "MP4.swift";
 sourceTree = "<group>";
 };
 00000000000000000000006F = {
@@ -111,7 +114,7 @@ fileRef = "00000000000000000000006E";
 000000000000000000000070 = {
 isa = "PBXFileReference";
 lastKnownFileType = "sourcecode.swift";
-path = "Timeline.swift";
+path = "Panels.swift";
 sourceTree = "<group>";
 };
 000000000000000000000071 = {
@@ -120,17 +123,57 @@ fileRef = "000000000000000000000070";
 };
 000000000000000000000072 = {
 isa = "PBXFileReference";
-lastKnownFileType = "folder.assetcatalog";
-path = "Assets.xcassets";
+lastKnownFileType = "sourcecode.swift";
+path = "Studio.swift";
 sourceTree = "<group>";
 };
 000000000000000000000073 = {
 isa = "PBXBuildFile";
 fileRef = "000000000000000000000072";
 };
+000000000000000000000074 = {
+isa = "PBXFileReference";
+lastKnownFileType = "sourcecode.swift";
+path = "Timeline.swift";
+sourceTree = "<group>";
+};
+000000000000000000000075 = {
+isa = "PBXBuildFile";
+fileRef = "000000000000000000000074";
+};
+000000000000000000000076 = {
+isa = "PBXFileReference";
+lastKnownFileType = "sourcecode.swift";
+path = "Welcome.swift";
+sourceTree = "<group>";
+};
+000000000000000000000077 = {
+isa = "PBXBuildFile";
+fileRef = "000000000000000000000076";
+};
+000000000000000000000078 = {
+isa = "PBXFileReference";
+lastKnownFileType = "folder.assetcatalog";
+path = "Assets.xcassets";
+sourceTree = "<group>";
+};
+000000000000000000000079 = {
+isa = "PBXBuildFile";
+fileRef = "000000000000000000000078";
+};
+00000000000000000000007A = {
+isa = "PBXFileReference";
+lastKnownFileType = "video.mp4";
+path = "Abendlicht.mp4";
+sourceTree = "<group>";
+};
+00000000000000000000007B = {
+isa = "PBXBuildFile";
+fileRef = "00000000000000000000007A";
+};
 000000000000000000000006 = {
 isa = "PBXGroup";
-children = ("000000000000000000000064","000000000000000000000066","000000000000000000000068","00000000000000000000006A","00000000000000000000006C","00000000000000000000006E","000000000000000000000070","000000000000000000000072",);
+children = ("000000000000000000000064","000000000000000000000066","000000000000000000000068","00000000000000000000006A","00000000000000000000006C","00000000000000000000006E","000000000000000000000070","000000000000000000000072","000000000000000000000074","000000000000000000000076","000000000000000000000078","00000000000000000000007A",);
 path = "App";
 sourceTree = "<group>";
 };
@@ -155,7 +198,7 @@ productType = "com.apple.product-type.application";
 000000000000000000000014 = {
 isa = "PBXSourcesBuildPhase";
 buildActionMask = "2147483647";
-files = ("000000000000000000000065","000000000000000000000067","000000000000000000000069","00000000000000000000006B","00000000000000000000006D","00000000000000000000006F","000000000000000000000071",);
+files = ("000000000000000000000065","000000000000000000000067","000000000000000000000069","00000000000000000000006B","00000000000000000000006D","00000000000000000000006F","000000000000000000000071","000000000000000000000073","000000000000000000000075","000000000000000000000077",);
 runOnlyForDeploymentPostprocessing = "0";
 };
 000000000000000000000016 = {
@@ -167,7 +210,7 @@ runOnlyForDeploymentPostprocessing = "0";
 000000000000000000000018 = {
 isa = "PBXResourcesBuildPhase";
 buildActionMask = "2147483647";
-files = ("000000000000000000000073",);
+files = ("000000000000000000000079","00000000000000000000007B",);
 runOnlyForDeploymentPostprocessing = "0";
 };
 0000000000000000000000C8 = {
@@ -248,8 +291,8 @@ CLANG_ENABLE_MODULES = "YES";
 TARGETED_DEVICE_FAMILY = "1";
 CODE_SIGN_STYLE = "Automatic";
 GENERATE_INFOPLIST_FILE = "YES";
-MARKETING_VERSION = "1.0";
-CURRENT_PROJECT_VERSION = "1";
+MARKETING_VERSION = "2.0";
+CURRENT_PROJECT_VERSION = "2";
 PRODUCT_NAME = "$(TARGET_NAME)";
 SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 ENABLE_TESTABILITY = "YES";
@@ -266,8 +309,8 @@ CLANG_ENABLE_MODULES = "YES";
 TARGETED_DEVICE_FAMILY = "1";
 CODE_SIGN_STYLE = "Automatic";
 GENERATE_INFOPLIST_FILE = "YES";
-MARKETING_VERSION = "1.0";
-CURRENT_PROJECT_VERSION = "1";
+MARKETING_VERSION = "2.0";
+CURRENT_PROJECT_VERSION = "2";
 PRODUCT_NAME = "$(TARGET_NAME)";
 SWIFT_OPTIMIZATION_LEVEL = "-O";
 ENABLE_TESTABILITY = "NO";
@@ -289,6 +332,7 @@ INFOPLIST_KEY_UILaunchScreen_Generation = "YES";
 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = "YES";
 INFOPLIST_KEY_UIUserInterfaceStyle = "Dark";
 INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Pocket Studio erkennt Sprache lokal für Untertitel und Schnittvorschläge.";
+INFOPLIST_KEY_NSFaceIDUsageDescription = "Entsperre deinen Owner-Zugang auf diesem iPhone.";
 INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Sichere deine exportierten Videos in Fotos.";
 ASSETCATALOG_COMPILER_APPICON_NAME = "AppIcon";
 };
@@ -303,6 +347,7 @@ INFOPLIST_KEY_UILaunchScreen_Generation = "YES";
 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = "YES";
 INFOPLIST_KEY_UIUserInterfaceStyle = "Dark";
 INFOPLIST_KEY_NSSpeechRecognitionUsageDescription = "Pocket Studio erkennt Sprache lokal für Untertitel und Schnittvorschläge.";
+INFOPLIST_KEY_NSFaceIDUsageDescription = "Entsperre deinen Owner-Zugang auf diesem iPhone.";
 INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription = "Sichere deine exportierten Videos in Fotos.";
 ASSETCATALOG_COMPILER_APPICON_NAME = "AppIcon";
 };
@@ -331,6 +376,92 @@ TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PocketStudio.app/$(BUNDLE_EXECUTABLE_FOLDER_P
 BUNDLE_LOADER = "$(TEST_HOST)";
 };
 name = "Release";
+};
+000000000000000000000032 = {
+isa = "PBXNativeTarget";
+buildConfigurationList = "000000000000000000000035";
+buildPhases = ("000000000000000000000036","000000000000000000000037","000000000000000000000038",);
+buildRules = ();
+dependencies = ("000000000000000000000039",);
+name = "PocketStudioUITests";
+productName = "PocketStudioUITests";
+productReference = "000000000000000000000034";
+productType = "com.apple.product-type.bundle.ui-testing";
+};
+000000000000000000000033 = {
+isa = "PBXGroup";
+children = ("00000000000000000000003A",);
+path = "UITests";
+sourceTree = "<group>";
+};
+000000000000000000000034 = {
+isa = "PBXFileReference";
+explicitFileType = "wrapper.cfbundle";
+includeInIndex = "0";
+path = "PocketStudioUITests.xctest";
+sourceTree = "BUILT_PRODUCTS_DIR";
+};
+000000000000000000000035 = {
+isa = "XCConfigurationList";
+buildConfigurations = ("00000000000000000000003C","00000000000000000000003D",);
+defaultConfigurationIsVisible = "0";
+defaultConfigurationName = "Release";
+};
+000000000000000000000036 = {
+isa = "PBXSourcesBuildPhase";
+buildActionMask = "2147483647";
+files = ("00000000000000000000003B",);
+runOnlyForDeploymentPostprocessing = "0";
+};
+000000000000000000000037 = {
+isa = "PBXFrameworksBuildPhase";
+buildActionMask = "2147483647";
+files = ();
+runOnlyForDeploymentPostprocessing = "0";
+};
+000000000000000000000038 = {
+isa = "PBXResourcesBuildPhase";
+buildActionMask = "2147483647";
+files = ();
+runOnlyForDeploymentPostprocessing = "0";
+};
+000000000000000000000039 = {
+isa = "PBXTargetDependency";
+target = "000000000000000000000002";
+targetProxy = "00000000000000000000003E";
+};
+00000000000000000000003A = {
+isa = "PBXFileReference";
+lastKnownFileType = "sourcecode.swift";
+path = "FirstRun.swift";
+sourceTree = "<group>";
+};
+00000000000000000000003B = {
+isa = "PBXBuildFile";
+fileRef = "00000000000000000000003A";
+};
+00000000000000000000003C = {
+isa = "XCBuildConfiguration";
+buildSettings = {
+PRODUCT_BUNDLE_IDENTIFIER = "studio.pocket.creator.ui";
+TEST_TARGET_NAME = "PocketStudio";
+};
+name = "Debug";
+};
+00000000000000000000003D = {
+isa = "XCBuildConfiguration";
+buildSettings = {
+PRODUCT_BUNDLE_IDENTIFIER = "studio.pocket.creator.ui";
+TEST_TARGET_NAME = "PocketStudio";
+};
+name = "Release";
+};
+00000000000000000000003E = {
+isa = "PBXContainerItemProxy";
+containerPortal = "000000000000000000000001";
+proxyType = "1";
+remoteGlobalIDString = "000000000000000000000002";
+remoteInfo = "PocketStudio";
 };
 };
 rootObject = "000000000000000000000001";

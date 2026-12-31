@@ -3,6 +3,7 @@ import FoundationModels
 import SwiftUI
 
 struct Writer: View {
+  @EnvironmentObject var account: Account
   @AppStorage("script") var script = ""
   @AppStorage("origin") var origin = ""
   @State var topic = ""
@@ -20,6 +21,7 @@ struct Writer: View {
             Text($0)
           }
         }
+        if available { Text(account.balance + " · " + account.cost(.script)).font(.caption) }
         Button(available ? "KI-Vorschlag erstellen" : "Schreibvorlage erstellen") { generate() }
           .disabled(topic.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
         if busy { ProgressView() }
@@ -41,7 +43,9 @@ struct Writer: View {
       busy = true
       Task {
         defer { busy = false }
+        var ticket: Ticket?
         do {
+          ticket = try await account.reserve(.script)
           let session = LanguageModelSession(
             instructions:
               "Du schreibst kurze, konkrete deutsche Texte für Video-Creator. Erfinde keine Fakten. Gib nur den gewünschten Text aus."
@@ -50,9 +54,11 @@ struct Writer: View {
             to:
               "Erstelle \(kind) für das Thema: \(subject). Bei Short oder YouTube schreibe ein sprechfertiges Skript mit Hook, Hauptteil und Schluss, sonst fünf Ideen."
           )
+          if let ticket { try await account.commit(ticket) }
           script = reply.content
           origin = "KI-Vorschlag · Apple Intelligence"
         } catch {
+          account.cancel(ticket)
           message = "Lokale KI konnte den Text nicht erstellen. \(error.localizedDescription)"
         }
       }

@@ -19,7 +19,12 @@ struct Editor: View {
   @Environment(\.scenePhase) var phase
   let session: Session
   @State var movie: Movie
-  @State var past: [Movie] = [], future: [Movie] = []
+  @State var past: [CutState] = [], future: [CutState] = []
+  @State var timeObserver: Any?
+  @State var seeking = false
+  @State var seekID = 0
+  @State var scroll = ScrollPosition(edge: .leading)
+  @State var lastScroll = -1.0
   @State var selected = 0, index = 0
   @State var tool: Tool?
   @State var player = AVPlayer()
@@ -45,7 +50,7 @@ struct Editor: View {
         empty
       } else {
         ZStack {
-          VideoPlayer(player: player).id(session.id)
+          PreviewSurface(player: player).aspectRatio(movie.format.size(540), contentMode: .fit)
           if loading { ProgressView().padding().glassEffect() }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         transport
@@ -56,12 +61,31 @@ struct Editor: View {
       .sensoryFeedback(.selection, trigger: selected)
       .sensoryFeedback(.impact(weight: .light), trigger: past.count)
       .task(id: movie) { await reload() }
-      .task {
-        while !Task.isCancelled {
-          try? await Task.sleep(for: .milliseconds(100))
-          playing = player.rate != 0
-          let t = player.currentTime().seconds
-          if t.isFinite && playing { position = min(movie.duration, max(0, t)) }
+      .onAppear {
+        guard timeObserver == nil else { return }
+        timeObserver = player.addPeriodicTimeObserver(forInterval: timecode(1.0 / 30), queue: .main)
+        { t in
+          Task { @MainActor in
+            guard !loading, !seeking, t.seconds.isFinite else { return }
+            playing = player.rate != 0
+            let now = player.currentTime().seconds
+            guard now.isFinite else { return }
+            position = min(movie.duration, max(0, now))
+            if let i = movie.index(at: position), selected != i { selected = i }
+          }
+        }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { n in
+        if let item = n.object as? AVPlayerItem, item === player.currentItem {
+          playing = false
+          position = movie.duration
+        }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime)) {
+        n in
+        if let item = n.object as? AVPlayerItem, item === player.currentItem {
+          playing = false
+          message = item.error?.localizedDescription ?? "Wiedergabe unterbrochen."
         }
       }
       .onChange(of: picker) { _, items in
@@ -120,7 +144,13 @@ struct Editor: View {
             }
         }.preferredColorScheme(.dark).tint(.iris)
       }
-      .onChange(of: tool) { _, value in if value != nil { player.pause() } }
+      .onChange(of: tool) { _, value in
+        if value != nil {
+          player.pause()
+          playing = false
+        }
+        lastEdit = .distantPast
+      }
       .onChange(of: phase) { _, value in
         if value == .background {
           player.pause()
@@ -131,6 +161,10 @@ struct Editor: View {
       .onDisappear {
         player.pause()
         pending?.cancel()
+        if let timeObserver {
+          player.removeTimeObserver(timeObserver)
+          self.timeObserver = nil
+        }
       }
       .overlay {
         if pending != nil {
@@ -153,8 +187,14 @@ struct Editor: View {
             get: { movie.clips[selected] },
             set: {
               var m = movie
+              let before = m.clips[selected]
               m.clips[selected] = $0
               edit(m, continuous: true)
+              if before.lower != $0.lower {
+                position = m.offset(selected)
+              } else if before.upper != $0.upper {
+                position = max(m.offset(selected), m.offset(selected + 1) - 0.04)
+              }
             }))
       }
     case .layer:
@@ -182,9 +222,9 @@ struct Editor: View {
     case .cover: CoverEditor(movie: movie, folder: folder, position: position)
     case .auto:
       AutoPanel(movie: movie, folder: folder, shorts: session.shorts) { m in
+        edit(m, manual: false)
         selected = 0
         position = 0
-        edit(m)
         tool = nil
       }
     }
@@ -209,14 +249,14 @@ struct Editor: View {
       ).font(.headline)
       Button("Rückgängig", systemImage: "arrow.uturn.backward") {
         if let old = past.popLast() {
-          future.append(movie)
-          apply(old)
+          future.append(snapshot)
+          restore(old)
         }
       }.disabled(past.isEmpty).labelStyle(.iconOnly)
       Button("Wiederholen", systemImage: "arrow.uturn.forward") {
         if let old = future.popLast() {
-          past.append(movie)
-          apply(old)
+          past.append(snapshot)
+          restore(old)
         }
       }.disabled(future.isEmpty).labelStyle(.iconOnly)
       Button("Export", systemImage: "square.and.arrow.up") { tool = .export }.labelStyle(.iconOnly)
@@ -245,13 +285,15 @@ struct Editor: View {
       Text("\(position.clock) / \(movie.duration.clock)").monospacedDigit().font(.caption)
       Spacer()
       Button(playing ? "Pause" : "Start", systemImage: playing ? "pause.fill" : "play.fill") {
-        if playing {
+        if player.rate != 0 {
           player.pause()
+          playing = false
         } else {
           if player.currentTime().seconds >= movie.duration - 0.08 { seek(0) }
           player.play()
+          playing = true
         }
-      }.labelStyle(.iconOnly).buttonStyle(.glass)
+      }.labelStyle(.iconOnly).buttonStyle(.glass).disabled(loading || player.currentItem == nil)
       Spacer()
       Picker(
         "Format",
@@ -311,6 +353,15 @@ struct Editor: View {
                 false)
             }
         }
+        .scrollPosition($scroll)
+        .onChange(of: position) { _, value in
+          let page = max(1, geo.size.width * 0.75)
+          let left = floor(value * unit / page) * page
+          if left != lastScroll {
+            scroll.scrollTo(x: left)
+            lastScroll = left
+          }
+        }
       }.frame(height: movie.layers.isEmpty ? 54 : 124)
     }
   }
@@ -321,15 +372,21 @@ struct Editor: View {
           Color.iris)
         Button("Teilen", systemImage: "scissors") {
           var m = movie
-          if let i = m.clips.indices.last(where: { m.offset($0) <= position }) {
+          if let i = m.index(at: position) {
             m.split(i, at: position)
             if m != movie {
-              selected = i + 1
               edit(m)
+              selected = i + 1
             } else {
               message = "Setze die Abspielmarke mindestens 0,1 s vom Rand entfernt."
             }
           }
+        }
+        Menu {
+          Button("Anfang bis zur Marke entfernen") { trim(true) }
+          Button("Ende ab der Marke entfernen") { trim(false) }
+        } label: {
+          Label("Trimmen", systemImage: "timeline.selection")
         }
         Button("Clip", systemImage: "slider.horizontal.3") { tool = .clip }
         photos
@@ -350,13 +407,17 @@ struct Editor: View {
           var c = m.clips[selected]
           c.id = UUID()
           m.clips.insert(c, at: selected + 1)
-          selected += 1
           edit(m)
+          selected += 1
+          seek(m.offset(selected))
         }
         Button("Entfernen", systemImage: "trash") {
           var m = movie
-          m.clips.remove(at: selected)
+          let t = m.offset(selected)
+          m.removeClip(selected)
           edit(m)
+          position = min(t, max(0, m.duration - 0.04))
+          selected = m.index(at: position) ?? 0
         }
         Button(
           movie.duck ? "Musik −12 dB" : "Sprache +",
@@ -377,8 +438,8 @@ struct Editor: View {
   func move(_ step: Int) {
     var m = movie
     m.move(selected, selected + step)
-    selected += step
     edit(m)
+    selected += step
     seek(m.offset(selected))
   }
   func add(_ kind: Kind) {
@@ -408,7 +469,7 @@ struct Editor: View {
     }
   }
   func imported(_ next: Movie) {
-    edit(next)
+    edit(next, manual: next.layers != movie.layers || !movie.clips.isEmpty)
     if auto && !next.clips.isEmpty {
       auto = false
       tool = .auto
@@ -431,16 +492,44 @@ struct Editor: View {
       try context.save()
     } catch { message = error.localizedDescription }
   }
-  func edit(_ m: Movie, continuous: Bool = false) {
+  var snapshot: CutState { CutState(movie: movie, position: position, selected: selected) }
+  func restore(_ old: CutState) {
+    lastEdit = .distantPast
+    position = old.position
+    selected = old.selected
+    apply(old.movie)
+  }
+  func trim(_ after: Bool) {
+    var m = movie
+    guard let i = m.index(at: position) else { return }
+    m.trim(i, at: position, keepAfter: after)
+    guard m != movie else {
+      message = "Setze die Marke mindestens 0,1 s vom Rand entfernt."
+      return
+    }
+    edit(m)
+    position = after ? m.offset(i) : max(m.offset(i), m.offset(i + 1) - 0.04)
+    selected = i
+  }
+  func edit(_ next: Movie, continuous: Bool = false, manual: Bool = true) {
+    var m = next
     guard m != movie else { return }
     if !continuous || Date.now.timeIntervalSince(lastEdit) > 0.45 {
-      past = Array((past + [movie]).suffix(60))
+      past = Array((past + [snapshot]).suffix(60))
     }
     lastEdit = continuous ? .now : .distantPast
     future = []
+    if manual { m.manualEdit = true }
+    if m.clips.isEmpty {
+      m.assisted = false
+      m.manualEdit = false
+    }
     apply(m)
   }
   func apply(_ m: Movie) {
+    player.pause()
+    playing = false
+    loading = !m.clips.isEmpty
     movie = m
     selected = min(selected, max(0, m.clips.count - 1))
     position = min(m.duration, position)
@@ -448,8 +537,20 @@ struct Editor: View {
   }
   func seek(_ t: Double) {
     player.pause()
-    position = t
-    player.seek(to: timecode(t), toleranceBefore: .zero, toleranceAfter: .zero)
+    playing = false
+    position = min(movie.duration, max(0, t))
+    selected = movie.index(at: position) ?? 0
+    seekID += 1
+    let token = seekID
+    guard player.currentItem != nil else {
+      seeking = false
+      return
+    }
+    seeking = true
+    let target = min(position, max(0, movie.duration - 1.0 / 60))
+    player.seek(to: timecode(target), toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+      Task { @MainActor in if seekID == token { seeking = false } }
+    }
   }
   func reload() async {
     player.pause()
@@ -463,9 +564,23 @@ struct Editor: View {
       try await Task.sleep(for: .milliseconds(180))
       let p = try await Engine.prepare(movie, folder, pixels: 540, fps: 30)
       try Task.checkCancellation()
-      player.replaceCurrentItem(with: p.playerItem())
+      let item = p.playerItem()
+      player.replaceCurrentItem(with: item)
+      for _ in 0..<300 {
+        if item.status != .unknown { break }
+        try await Task.sleep(for: .milliseconds(50))
+      }
+      try Task.checkCancellation()
+      guard item.status == .readyToPlay else {
+        throw item.error ?? StudioError("Vorschau konnte nicht geladen werden.")
+      }
       seek(position)
-    } catch { if !Task.isCancelled { message = error.localizedDescription } }
+    } catch {
+      if !Task.isCancelled {
+        player.replaceCurrentItem(with: nil)
+        message = error.localizedDescription
+      }
+    }
     if !Task.isCancelled { loading = false }
   }
 }
@@ -553,5 +668,25 @@ struct LayerTracks: View {
         }
       }.frame(width: width, height: 30)
     }
+  }
+}
+
+final class PlayerCanvas: UIView {
+  override class var layerClass: AnyClass { AVPlayerLayer.self }
+  var videoLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+}
+struct PreviewSurface: UIViewRepresentable {
+  let player: AVPlayer
+  func makeUIView(context: Context) -> PlayerCanvas {
+    let v = PlayerCanvas()
+    v.videoLayer.videoGravity = .resizeAspect
+    v.videoLayer.player = player
+    return v
+  }
+  func updateUIView(_ uiView: PlayerCanvas, context: Context) {
+    if uiView.videoLayer.player !== player { uiView.videoLayer.player = player }
+  }
+  static func dismantleUIView(_ uiView: PlayerCanvas, coordinator: ()) {
+    uiView.videoLayer.player = nil
   }
 }

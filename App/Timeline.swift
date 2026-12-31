@@ -28,6 +28,10 @@ struct Word: Codable, Equatable {
   var text: String
   var start, end: Double
 }
+struct FocusPoint: Codable, Equatable {
+  var sourceTime: Double
+  var x: Double
+}
 struct Clip: Identifiable, Codable, Equatable {
   var id = UUID()
   var file: String
@@ -37,6 +41,21 @@ struct Clip: Identifiable, Codable, Equatable {
   var speed = 1.0, volume = 1.0, brightness = 0.0, contrast = 1.0, saturation = 1.0
   var zoom = 1.0, endZoom = 1.0, focus = 0.5
   var fade = false, fit = false
+  var focusPath: [FocusPoint]?
+  var sourceStart: Double?
+  func horizontalFocus(at local: Double) -> Double {
+    guard let path = focusPath, let first = path.first else { return focus }
+    let t = lower + local * speed
+    var a = first
+    for b in path.dropFirst() {
+      if t <= b.sourceTime {
+        let amount = min(1, max(0, (t - a.sourceTime) / max(0.001, b.sourceTime - a.sourceTime)))
+        return a.x + (b.x - a.x) * amount
+      }
+      a = b
+    }
+    return a.x
+  }
   var duration: Double { (upper - lower) / speed }
   func slice(_ from: Double, _ to: Double) -> Clip {
     var c = self
@@ -72,15 +91,62 @@ struct Movie: Codable, Equatable {
   var format = Format.portrait
   var style = Style.talk
   var duck = false
+  // Optional fields allow documents from 1.0 to decode without a store migration.
+  var assisted: Bool?
+  var manualEdit: Bool?
+  var rewardEligible: Bool {
+    guard assisted == false, manualEdit == true, let first = clips.first, duration >= 0.2 else {
+      return false
+    }
+    if layers.contains(where: {
+      $0.start < duration && $0.end > $0.start && (!$0.file.isEmpty || !$0.text.isEmpty)
+    }) {
+      return true
+    }
+    var expected = first.sourceStart ?? 0
+    for c in clips {
+      if c.file != first.file || abs(c.lower - expected) > 0.001 || c.speed != 1 || c.volume != 1
+        || c.brightness != 0 || c.contrast != 1 || c.saturation != 1 || c.zoom != 1
+        || c.endZoom != 1 || c.focus != 0.5 || c.fade || c.fit
+      {
+        return true
+      }
+      expected = c.upper
+    }
+    return abs(expected - first.length) > 0.001
+  }
+  func index(at t: Double) -> Int? {
+    guard !clips.isEmpty else { return nil }
+    var end = 0.0
+    for (i, c) in clips.enumerated() {
+      end += c.duration
+      if t < end - 0.000001 { return i }
+    }
+    return clips.count - 1
+  }
+  mutating func removeClip(_ i: Int) {
+    guard clips.indices.contains(i) else { return }
+    clips.remove(at: i)
+    if clips.isEmpty { layers.removeAll() }
+  }
+  mutating func trim(_ i: Int, at t: Double, keepAfter: Bool) {
+    guard clips.indices.contains(i) else { return }
+    let c = clips[i]
+    let p = t - offset(i)
+    guard p >= 0.1, c.duration - p >= 0.1 else { return }
+    clips[i] = keepAfter ? c.slice(p, c.duration) : c.slice(0, p)
+  }
   var duration: Double { clips.reduce(0) { $0 + $1.duration } }
   func offset(_ i: Int) -> Double { clips.prefix(i).reduce(0) { $0 + $1.duration } }
   mutating func split(_ i: Int, at t: Double) {
+    guard clips.indices.contains(i) else { return }
     let c = clips[i]
     let p = t - offset(i)
     guard p >= 0.1, c.duration - p >= 0.1 else { return }
     clips.replaceSubrange(i...i, with: [c.slice(0, p), c.slice(p, c.duration)])
   }
   mutating func move(_ from: Int, _ to: Int) {
+    guard clips.indices.contains(from), clips.indices.contains(to) else { return }
     let c = clips.remove(at: from)
     clips.insert(c, at: to)
   }
@@ -104,6 +170,7 @@ struct Sample {
 struct Options {
   var language = "de-DE"
   var pauses = true, fillers = false, empty = true, captions = true, effects = true
+  var reframing = true
   var captionsOnly = false
   var shorts = false
   var seconds = 30.0
@@ -115,7 +182,10 @@ struct Analysis {
   var missedSpeechBlocks = 0
   func ranges(_ length: Double, _ options: Options, _ style: Style) -> [Range<Double>] {
     let peak = samples.map(\.power).max() ?? 0
-    let threshold = max(0.004, peak * 0.055)
+    let sorted = samples.map(\.power).sorted()
+    let floorLevel = sorted.isEmpty ? 0 : sorted[sorted.count / 8]
+    // A noise floor relative to the recording avoids treating steady room tone as speech.
+    let threshold = max(0.004, peak * 0.055, min(peak * 0.20, floorLevel * 1.65))
     var windows: [Range<Double>] = []
     var index = 0
     for s in samples {
@@ -173,14 +243,24 @@ struct Analysis {
     let peak = max(0.001, samples.map(\.power).max() ?? 0)
     var scores: [(Double, Range<Double>)] = []
     for t in stride(from: 0.0, to: length, by: span / 2) {
-      let range = t..<min(length, t + span)
+      var start = t
+      if let word = words.first(where: { $0.start < t && $0.end > t }) {
+        start = max(0, word.start)
+      }
+      var end = min(length, start + span)
+      if let word = words.first(where: { $0.start < end && $0.end > end }) {
+        end = min(length, word.end)
+      }
+      let range = start..<end
       if range.countSeconds < span * 0.65 && t > 0 { continue }
       let frames = samples.filter { range.contains($0.time) }
       let energy = frames.reduce(0.0) { sum, s in
         sum + s.power / peak + s.change * style.visualWeight + (s.face == nil ? 0 : 0.1)
       }
-      let count = words.filter { range.contains($0.start) }.count
-      scores.append(((energy + Double(count) * 0.25) / range.countSeconds, range))
+      let spoken = words.filter { range.contains($0.start) }
+      let count = Set(spoken.map { $0.text.lowercased() }).count
+      let boundary = spoken.first.map { abs($0.start - start) < 0.4 ? 0.12 : 0 } ?? 0
+      scores.append(((energy + Double(count) * 0.25) / range.countSeconds + boundary, range))
     }
     var result: [Range<Double>] = []
     for (_, r) in scores.sorted(by: { $0.0 > $1.0 })
@@ -195,7 +275,18 @@ struct Analysis {
     let offset = m.duration
     let frames = samples.filter { range.contains($0.time) }
     let faces = frames.compactMap(\.face).sorted()
-    if !faces.isEmpty { c.focus = faces[faces.count / 2] }
+    if options.reframing && !faces.isEmpty {
+      c.focus = faces[faces.count / 2]
+      var path: [FocusPoint] = []
+      for frame in frames {
+        guard let x = frame.face else { continue }
+        let previous = path.last?.x ?? x
+        let follow =
+          frame.change > 0.20 ? x : previous + min(0.16, max(-0.16, (x - previous) * 0.55))
+        path.append(FocusPoint(sourceTime: source.lower + frame.time * source.speed, x: follow))
+      }
+      c.focusPath = path
+    }
     if options.effects {
       c.endZoom = m.style.zoom
       c.fade = m.style == .cinema || m.style == .vlog
@@ -224,4 +315,9 @@ struct Analysis {
 }
 extension Range where Bound == Double {
   var countSeconds: Double { upperBound - lowerBound }
+}
+struct CutState: Equatable {
+  var movie: Movie
+  var position: Double
+  var selected: Int
 }

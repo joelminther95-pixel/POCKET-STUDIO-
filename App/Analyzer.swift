@@ -124,6 +124,7 @@ enum Analyzer {
     let count = Int(ceil(duration * 2))
     var previous: [UInt8] = []
     var face: Double?
+    var decoded = 0
     var samples: [Sample] = []
     for i in 0..<count {
       try Task.checkCancellation()
@@ -131,6 +132,7 @@ enum Analyzer {
       var delta = 0.0
       var light = 1.0
       if let frame = try? await generator.image(at: timecode(clip.lower + t)).image {
+        decoded += 1
         var bytes = [UInt8](repeating: 0, count: 144)
         bytes.withUnsafeMutableBytes { raw in
           let ctx = CGContext(
@@ -141,7 +143,7 @@ enum Analyzer {
         light = Double(bytes.reduce(0) { $0 + Int($1) }) / (144 * 255)
         for (a, b) in zip(bytes, previous) { delta += abs(Double(a) - Double(b)) / (144 * 255) }
         previous = bytes
-        if i % 4 == 0 || delta > 0.2 {
+        if i % 2 == 0 || delta > 0.2 {
           let request = VNDetectFaceRectanglesRequest()
           try? VNImageRequestHandler(cgImage: frame, options: [:]).perform([request])
           face = request.results?.max(by: { $0.boundingBox.width < $1.boundingBox.width }).map {
@@ -156,6 +158,7 @@ enum Analyzer {
       let base = language == "off" || track == nil ? 0.2 : 0.55
       await report("Szenen und Gesichter", base + (1 - base) * Double(i + 1) / Double(count))
     }
+    guard decoded > 0 else { throw StudioError("Keine Bilder für die Szenenanalyse lesbar.") }
     return Analysis(
       samples: samples, words: words, hasAudio: track != nil, missedSpeechBlocks: missed)
   }

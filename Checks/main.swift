@@ -58,6 +58,48 @@ check(scene.ranges(6, Options(), .gaming) == [0..<3, 3..<6], "Szenenwechsel")
 var protected = scene
 protected.words = [Word(text: "Hallo", start: 2.9, end: 3.3)]
 check(protected.ranges(6, Options(), .gaming) == [0..<6], "Kein Szenenschnitt im Wort")
+let clean = Movie(clips: [source], assisted: false)
+var edits = clean
+edits.trim(0, at: 1, keepAfter: true)
+check(edits.duration == 5 && edits.clips[0].lower == 1, "Anfang trimmen")
+edits.trim(0, at: 3, keepAfter: false)
+check(edits.duration == 3 && edits.clips[0].upper == 4, "Ende trimmen")
+edits.split(0, at: 1)
+check(
+  edits.index(at: 1) == 1 && edits.index(at: 0.99) == 0 && edits.index(at: 3) == 1, "Clip an Marke")
+let snapshot = CutState(movie: edits, position: 1, selected: 1)
+edits.removeClip(1)
+check(edits.duration == 1, "Löschen")
+edits = snapshot.movie
+check(
+  edits.duration == 3 && edits.index(at: snapshot.position) == snapshot.selected,
+  "Undo mit Position")
+edits.split(100, at: 0.2)
+edits.move(-1, 0)
+edits.removeClip(7)
+check(edits == snapshot.movie, "Ungültige Indizes")
+var moving = source
+moving.focusPath = [FocusPoint(sourceTime: 0, x: 0.2), FocusPoint(sourceTime: 4, x: 0.8)]
+check(
+  abs(moving.horizontalFocus(at: 2) - 0.5) < 0.001
+    && abs(moving.slice(1, 4).horizontalFocus(at: 1) - 0.5) < 0.001, "Smart-Reframing und Split")
+let old = try JSONDecoder().decode(Movie.self, from: JSONEncoder().encode(Movie(clips: [source])))
+check(
+  old.clips.first?.focusPath == nil && old.assisted == nil && old.manualEdit == nil,
+  "Lesen ohne neue Felder")
+let archive = try Data(contentsOf: URL(fileURLWithPath: "Checks/legacy.json"))
+let legacy = try JSONDecoder().decode(Movie.self, from: archive)
+check(
+  legacy.duration == 88 && legacy.clips.count == 2
+    && legacy.layers.first?.text == "Älterer Schnitt", "Archiv aus Version 1")
+var award = clean
+award.manualEdit = true
+award.split(0, at: 1)
+check(!award.rewardEligible, "Kein Credit für unverändertes Teilen")
+award.removeClip(0)
+check(award.rewardEligible, "Manueller Schnitt qualifiziert")
+award.assisted = true
+check(!award.rewardEligible, "Keine Prämie mit KI")
 for i in 1...100 {
   var m = Movie(clips: [source])
   m.clips[0].speed = Double(i) / 25

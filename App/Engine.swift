@@ -42,7 +42,9 @@ enum Files {
       guard end.isFinite, range.duration.seconds >= 0.2 else {
         throw StudioError("Video ist zu kurz.")
       }
-      return Clip(file: name, length: end, lower: max(0, range.start.seconds), upper: end)
+      return Clip(
+        file: name, length: end, lower: max(0, range.start.seconds), upper: end,
+        sourceStart: max(0, range.start.seconds))
     } catch {
       try? FileManager.default.removeItem(at: dest)
       throw error
@@ -54,7 +56,8 @@ enum Files {
       throw StudioError("Bitte erlaube in den Einstellungen das Hinzufügen zu Fotos.")
     }
     try await PHPhotoLibrary.shared().performChanges {
-      PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+      let request = PHAssetCreationRequest.forAsset()
+      request.addResource(with: .video, fileURL: url, options: nil)
     }
   }
 }
@@ -158,28 +161,44 @@ enum Engine {
     var params: [AVAudioMixInputParameters] = []
     var shots: [Shot] = []
     let size = m.format.size(pixels)
-    let bounds = CGRect(origin: .zero, size: size)
+
     var cursor = CMTime.zero
     var has4K = false
     var maxRate: Float = 0
-    func sound(_ source: AVAssetTrack, range: CMTimeRange, at: CMTime, speed: Double, gain: Double)
+    var primaryAudio: (AVMutableCompositionTrack, AVMutableAudioMixInputParameters)?
+    func sound(
+      _ source: AVAssetTrack, range: CMTimeRange, at: CMTime, speed: Double, gain: Double,
+      primary: Bool = false
+    )
       async throws
     {
       let actual = CMTimeRangeGetIntersection(range, otherRange: try await source.load(.timeRange))
-      guard actual.duration.seconds > 0,
-        let track = asset.addMutableTrack(
-          withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-      else { return }
+      guard actual.duration.seconds > 0 else { return }
+      let track: AVMutableCompositionTrack
+      let input: AVMutableAudioMixInputParameters
+      if primary, let existing = primaryAudio {
+        (track, input) = existing
+      } else {
+        guard
+          let added = asset.addMutableTrack(
+            withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+        else { throw StudioError("Die Tonspur konnte nicht angelegt werden.") }
+        track = added
+        input = AVMutableAudioMixInputParameters(track: added)
+        params.append(input)
+        if primary { primaryAudio = (track, input) }
+      }
       let start = at + timecode((actual.start - range.start).seconds / speed)
       try track.insertTimeRange(actual, of: source, at: start)
       track.scaleTimeRange(
         CMTimeRange(start: start, duration: actual.duration),
         toDuration: timecode(actual.duration.seconds / speed))
-      let input = AVMutableAudioMixInputParameters(track: track)
       input.setVolume(Float(gain), at: start)
-      params.append(input)
     }
     for c in m.clips {
+      guard c.speed.isFinite, c.speed > 0, c.duration.isFinite, c.duration > 0 else {
+        throw StudioError("Ungültige Schnittgrenzen.")
+      }
       try Task.checkCancellation()
       let src = AVURLAsset(url: folder.appending(path: c.file))
       guard let v = try await src.loadTracks(withMediaType: .video).first else {
@@ -190,12 +209,15 @@ enum Engine {
       has4K = has4K || min(natural.width, natural.height) >= 2160
       maxRate = max(maxRate, rate)
       shots.append(Shot(start: cursor.seconds, clip: c, transform: transform))
-      let range = CMTimeRange(start: timecode(c.lower), end: timecode(c.upper))
+      let valid = try await v.load(.timeRange)
+      let range = CMTimeRangeGetIntersection(
+        valid, otherRange: CMTimeRange(start: timecode(c.lower), end: timecode(c.upper)))
+      guard range.duration.seconds > 0 else { throw StudioError("Schnitt außerhalb des Videos.") }
       try video.insertTimeRange(range, of: v, at: cursor)
       let d = timecode(c.duration)
       video.scaleTimeRange(CMTimeRange(start: cursor, duration: range.duration), toDuration: d)
       if let a = try await src.loadTracks(withMediaType: .audio).first {
-        try await sound(a, range: range, at: cursor, speed: c.speed, gain: c.volume)
+        try await sound(a, range: range, at: cursor, speed: c.speed, gain: c.volume, primary: true)
       }
       cursor = cursor + d
     }
@@ -206,7 +228,7 @@ enum Engine {
       throw StudioError("Für 60 fps fehlt eine passende Quelle.")
     }
     var inks: [Layer] = []
-    let cache = InkCache()
+
     for l in m.layers where l.start < m.duration && l.end > l.start {
       try Task.checkCancellation()
       if l.kind == .audio {
@@ -214,7 +236,9 @@ enum Engine {
         guard let a = try await src.loadTracks(withMediaType: .audio).first else {
           throw StudioError("Keine Audiospur gefunden.")
         }
-        let range = CMTimeRange(start: .zero, duration: timecode(min(l.end, m.duration) - l.start))
+        let range = CMTimeRange(
+          start: try await a.load(.timeRange).start,
+          duration: timecode(min(l.end, m.duration) - l.start))
         try await sound(
           a, range: range, at: timecode(l.start), speed: 1, gain: l.volume * (m.duck ? 0.25 : 1))
       } else {
@@ -223,109 +247,144 @@ enum Engine {
     }
     let mix = AVMutableAudioMix()
     mix.inputParameters = params
-    let timeline = shots
-    let overlays = inks
-    let comp = AVMutableVideoComposition(
-      asset: asset,
-      applyingCIFiltersWithHandler: { request in
-        let t = request.compositionTime.seconds
-        let shot = timeline.last(where: { $0.start <= t }) ?? timeline[0]
-        let c = shot.clip
-        let local = t - shot.start
-        let zoom = c.zoom + (c.endZoom - c.zoom) * min(1, max(0, local / c.duration))
-        let src = request.sourceImage
-        let tr = shot.transform
-        let oriented = src.transformed(
-          by: CGAffineTransform(a: tr.a, b: -tr.b, c: -tr.c, d: tr.d, tx: 0, ty: 0))
-        let sx = size.width / oriented.extent.width
-        let sy = size.height / oriented.extent.height
-        let scale = (c.fit ? min(sx, sy) : max(sx, sy)) * zoom
-        var frame = oriented.transformed(by: .init(scaleX: scale, y: scale))
-        let w = frame.extent.width
-        let x =
-          w > size.width
-          ? min(0, max(size.width - w, size.width / 2 - w * c.focus)) : (size.width - w) / 2
-        frame = frame.transformed(
-          by: .init(translationX: x - frame.extent.minX, y: size.height / 2 - frame.extent.midY)
-        )
-        .applyingFilter(
-          "CIColorControls",
-          parameters: [
-            kCIInputBrightnessKey: c.brightness, kCIInputContrastKey: c.contrast,
-            kCIInputSaturationKey: c.saturation,
-          ])
-        if c.fade {
-          let f = min(1, max(0, min(local, c.duration - local) / 0.22))
-          frame = frame.applyingFilter(
-            "CIColorMatrix",
-            parameters: [
-              "inputAVector": CIVector(x: 0, y: 0, z: 0, w: f),
-              "inputRVector": CIVector(x: f, y: 0, z: 0, w: 0),
-              "inputGVector": CIVector(x: 0, y: f, z: 0, w: 0),
-              "inputBVector": CIVector(x: 0, y: 0, z: f, w: 0),
-            ])
-        }
-        frame = frame.composited(over: CIImage(color: .black).cropped(to: bounds))
-        for l in overlays where l.start <= t && t < l.end {
-          let ink: Ink
-          do { ink = try cache.ink(for: l, width: size.width, folder: folder) } catch {
-            request.finish(with: error)
-            return
-          }
-          guard !ink.images.isEmpty else { continue }
-          let index = l.words.firstIndex(where: { $0.start <= t && t < $0.end }).map { $0 + 1 } ?? 0
-          var image = ink.images[index < ink.images.count ? index : 0]
-          if l.animated {
-            let k = min(1, 0.7 + 2.5 * (t - l.start))
-            image = image.transformed(by: .init(scaleX: k, y: k))
-          }
-          image = image.transformed(
-            by: .init(
-              translationX: size.width * l.x - image.extent.midX,
-              y: size.height * (1 - l.y) - image.extent.midY))
-          frame = image.composited(over: frame)
-        }
-        request.finish(with: frame.cropped(to: bounds), context: nil)
-      })
+    let comp = AVMutableVideoComposition()
+    comp.customVideoCompositorClass = StudioCompositor.self
+    comp.instructions = [
+      StudioInstruction(
+        id: video.trackID, duration: cursor, shots: shots, overlays: inks, folder: folder)
+    ]
     comp.renderSize = size
     comp.frameDuration = CMTime(value: 1, timescale: Int32(fps))
     return Prepared(asset: asset, video: comp, mix: mix, sound: !params.isEmpty)
   }
-  static func export(
-    _ p: Prepared, hevc: Bool, progress: @escaping @Sendable (Double) async -> Void
-  ) async throws -> URL {
-    let preset = hevc ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetHighestQuality
-    guard let job = AVAssetExportSession(asset: p.asset, presetName: preset),
-      job.supportedFileTypes.contains(.mp4)
-    else { throw StudioError("Exportformat auf diesem Gerät nicht verfügbar.") }
-    job.videoComposition = p.video
-    job.audioMix = p.mix
-    let out = Files.temp("mp4")
-    let monitor = Task {
-      for await state in job.states(updateInterval: 0.25) {
-        if case .exporting(let value) = state { await progress(value.fractionCompleted) }
-      }
+}
+
+final class StudioInstruction: NSObject, AVVideoCompositionInstructionProtocol, @unchecked Sendable
+{
+  let timeRange: CMTimeRange
+  let enablePostProcessing = false
+  let containsTweening = true
+  let passthroughTrackID = kCMPersistentTrackID_Invalid
+  let requiredSourceTrackIDs: [NSValue]?
+  let id: CMPersistentTrackID
+  let timeline: [Shot]
+  let overlays: [Layer]
+  let folder: URL
+  let cache = InkCache()
+  init(id: CMPersistentTrackID, duration: CMTime, shots: [Shot], overlays: [Layer], folder: URL) {
+    self.id = id
+    requiredSourceTrackIDs = [NSNumber(value: id)]
+    timeRange = CMTimeRange(start: .zero, duration: duration)
+    timeline = shots
+    self.overlays = overlays
+    self.folder = folder
+    super.init()
+  }
+  func render(_ request: AVAsynchronousVideoCompositionRequest, context: CIContext) {
+    guard let source = request.sourceFrame(byTrackID: id),
+      let target = request.renderContext.newPixelBuffer()
+    else {
+      request.finish(with: StudioError("Videobild konnte nicht geladen werden."))
+      return
     }
-    defer { monitor.cancel() }
-    do {
-      try await job.export(to: out, as: .mp4)
-      try Task.checkCancellation()
-      let result = AVURLAsset(url: out)
-      let videos = try await result.loadTracks(withMediaType: .video)
-      let audio = try await result.loadTracks(withMediaType: .audio)
-      guard let v = videos.first, !p.sound || !audio.isEmpty, try await result.load(.isPlayable),
-        try await v.load(.naturalSize) == p.video.renderSize,
-        abs(Double(try await v.load(.nominalFrameRate)) - 1 / p.video.frameDuration.seconds) < 1.0,
-        let desc = try await v.load(.formatDescriptions).first,
-        CMFormatDescriptionGetMediaSubType(desc)
-          == (hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264)
-      else {
-        throw StudioError("Ausgabeprüfung fehlgeschlagen. Andere Auflösung oder Codec wählen.")
+    let t = request.compositionTime.seconds
+    let size = request.renderContext.size
+    let bounds = CGRect(origin: .zero, size: size)
+    let shot = timeline.last(where: { $0.start <= t }) ?? timeline[0]
+    let c = shot.clip
+    let local = t - shot.start
+    let zoom = c.zoom + (c.endZoom - c.zoom) * min(1, max(0, local / c.duration))
+    let src = CIImage(cvPixelBuffer: source)
+    let tr = shot.transform
+    let oriented = src.transformed(
+      by: CGAffineTransform(a: tr.a, b: -tr.b, c: -tr.c, d: tr.d, tx: 0, ty: 0))
+    let sx = size.width / oriented.extent.width
+    let sy = size.height / oriented.extent.height
+    let scale = (c.fit ? min(sx, sy) : max(sx, sy)) * zoom
+    var frame = oriented.transformed(by: .init(scaleX: scale, y: scale))
+    let w = frame.extent.width
+    let focus = c.horizontalFocus(at: local)
+    let x =
+      w > size.width
+      ? min(0, max(size.width - w, size.width / 2 - w * focus)) : (size.width - w) / 2
+    frame = frame.transformed(
+      by: .init(translationX: x - frame.extent.minX, y: size.height / 2 - frame.extent.midY)
+    )
+    .applyingFilter(
+      "CIColorControls",
+      parameters: [
+        kCIInputBrightnessKey: c.brightness, kCIInputContrastKey: c.contrast,
+        kCIInputSaturationKey: c.saturation,
+      ])
+    if c.fade {
+      let f = min(1, max(0, min(local, c.duration - local) / 0.22))
+      frame = frame.applyingFilter(
+        "CIColorMatrix",
+        parameters: [
+          "inputAVector": CIVector(x: 0, y: 0, z: 0, w: f),
+          "inputRVector": CIVector(x: f, y: 0, z: 0, w: 0),
+          "inputGVector": CIVector(x: 0, y: f, z: 0, w: 0),
+          "inputBVector": CIVector(x: 0, y: 0, z: f, w: 0),
+        ])
+    }
+    frame = frame.composited(over: CIImage(color: .black).cropped(to: bounds))
+    for l in overlays where l.start <= t && t < l.end {
+      let ink: Ink
+      do { ink = try cache.ink(for: l, width: size.width, folder: folder) } catch {
+        request.finish(with: error)
+        return
       }
-      return out
-    } catch {
-      try? FileManager.default.removeItem(at: out)
-      throw error
+      guard !ink.images.isEmpty else { continue }
+      let index = l.words.firstIndex(where: { $0.start <= t && t < $0.end }).map { $0 + 1 } ?? 0
+      var image = ink.images[index < ink.images.count ? index : 0]
+      if l.animated {
+        let k = min(1, 0.7 + 2.5 * (t - l.start))
+        image = image.transformed(by: .init(scaleX: k, y: k))
+      }
+      image = image.transformed(
+        by: .init(
+          translationX: size.width * l.x - image.extent.midX,
+          y: size.height * (1 - l.y) - image.extent.midY))
+      frame = image.composited(over: frame)
+    }
+    context.render(
+      frame.cropped(to: bounds), to: target, bounds: bounds,
+      colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+    request.finish(withComposedVideoFrame: target)
+  }
+}
+
+// Request original frames explicitly, and map the oriented extent onto the output canvas once.
+final class StudioCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
+  private let queue = DispatchQueue(label: "studio.frames", qos: .userInitiated)
+  private let context = CIContext(options: [.cacheIntermediates: false])
+  private let lock = NSLock()
+  private var epoch = 0
+  var sourcePixelBufferAttributes: [String: any Sendable]? {
+    [
+      kCVPixelBufferPixelFormatTypeKey as String: [
+        kCVPixelFormatType_32BGRA, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+      ]
+    ]
+  }
+  var requiredPixelBufferAttributesForRenderContext: [String: any Sendable] {
+    [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+  }
+  func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}
+  func cancelAllPendingVideoCompositionRequests() { lock.withLock { epoch += 1 } }
+  func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
+    let version = lock.withLock { epoch }
+    queue.async { [self] in
+      guard lock.withLock({ epoch == version }) else {
+        request.finishCancelledRequest()
+        return
+      }
+      guard let plan = request.videoCompositionInstruction as? StudioInstruction else {
+        request.finish(with: StudioError("Videoplan fehlt."))
+        return
+      }
+      autoreleasepool { plan.render(request, context: context) }
     }
   }
 }

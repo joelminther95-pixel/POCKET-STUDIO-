@@ -56,7 +56,7 @@ extension Double {
   }
   var body: some Scene {
     WindowGroup {
-      Home().preferredColorScheme(.dark).tint(.iris).environment(
+      StudioRoot().preferredColorScheme(.dark).tint(.iris).environment(
         \.locale, Locale(identifier: "de_DE"))
     }
     .modelContainer(for: Project.self)
@@ -70,6 +70,8 @@ struct Session: Identifiable {
   var shorts = false
 }
 struct Home: View {
+  @EnvironmentObject var account: Account
+  @State private var showTour = false
   @Environment(\.modelContext) var context
   @Query(sort: \Project.changed, order: .reverse) var projects: [Project]
   @State private var session: Session?
@@ -90,6 +92,7 @@ struct Home: View {
       }
       Tab("Profil", systemImage: "person.fill", value: 4) { page("Profil") { profile } }
     }
+    .fullScreenCover(isPresented: $showTour) { Tour { showTour = false } }
     .fullScreenCover(item: $session) { item in
       Editor(session: item).preferredColorScheme(.dark).tint(.iris)
     }
@@ -121,7 +124,7 @@ struct Home: View {
   }
   func create(_ style: Style = .talk, auto: Bool = false, shorts: Bool = false) {
     do {
-      let movie = Movie(style: style)
+      let movie = Movie(style: style, assisted: false)
       let p = try Project(
         "\(shorts ? "Shorts" : style.rawValue) · \(projects.count+1)", movie: movie)
       context.insert(p)
@@ -131,6 +134,16 @@ struct Home: View {
   }
   var start: some View {
     Group {
+      NavigationLink {
+        BalanceView()
+      } label: {
+        HStack {
+          Image(systemName: "circle.hexagongrid.fill")
+          Text(account.balance).font(.subheadline.bold())
+          Spacer()
+          Image(systemName: "chevron.right").font(.caption)
+        }.padding(12).glassEffect()
+      }
       if !creator.isEmpty { Text("Willkommen, \(creator)").foregroundStyle(.secondary) }
       Button {
         create()
@@ -250,6 +263,21 @@ struct Home: View {
     Group {
       TextField("Dein Name", text: $creator).panel()
       languagePicker($lang).panel()
+      NavigationLink {
+        BalanceView()
+      } label: {
+        Label(account.balance, systemImage: "circle.hexagongrid.fill").panel()
+      }
+      if account.owner {
+        NavigationLink {
+          OwnerPanel()
+        } label: {
+          Label("Owner-Dashboard", systemImage: "lock.shield").panel()
+        }
+        Button("Studio sperren") { account.lock() }
+      }
+      Button("Tutorial wiederholen", systemImage: "play.rectangle") { showTour = true }.buttonStyle(
+        .glass)
       Text("\(projects.count) lokale Projekte").font(.headline)
       Text(
         "Pocket Studio – AI Video Creator\n\nMedien werden in den privaten App-Ordner kopiert. Originale bleiben unverändert. Projekte können Teil deines Gerätebackups sein."

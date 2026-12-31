@@ -68,4 +68,4 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
           xcrun xcresulttool get test-results tests --path "$result" | python3 Checks/ci.py verify
           echo '### XCTest bestanden · SwiftData und AVFoundation' >> "$GITHUB_STEP_SUMMARY"
-          echo 'H.264-MP4 mit Bild und Ton in 720×1280, 1280×720 und 720×720.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'H.264 und HEVC mit Bild und Ton in 1080×1920, 1920×1080 und 1080×1080.' >> "$GITHUB_STEP_SUMMARY"

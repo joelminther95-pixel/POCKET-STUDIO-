@@ -3,3 +3,9 @@ DerivedData/
 xcuserdata/
 *.xcuserstate
 .build/
+.wrangler/
+.dev.vars*
+.env*
+node_modules/
+*.ipa
+*.xcresult/

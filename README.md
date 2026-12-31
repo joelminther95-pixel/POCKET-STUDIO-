@@ -2,6 +2,32 @@
 
 Native iPhone-App für iOS 26 mit deutscher SwiftUI-Oberfläche, Liquid Glass und lokaler Medienverarbeitung. Der Projektstand ist für die erste Prüfung in Xcode vorbereitet. Ein Build mit Apple SDK, ein Test auf einem iPhone und eine native Vorschau stehen aus. Die Linux-Prüfungen weiter unten decken nur einen Teil des Systems ab.
 
+## Version 2 und Übergabe an Ditto
+
+Der Stand auf `main` ist für den **lokalen Test ohne Kontoserver** vorgesehen. Beim ersten Start „Studio ausprobieren“ wählen. Das sechsstufige Tutorial nutzt den mitgelieferten, stummen Beispielclip Abendlicht. Timeline, Teilen, Rückgängig, Bildwechselanalyse und MP4-Ausgabe laufen mit den echten Editorfunktionen. Unter **Profil → Tutorial wiederholen** lässt sich der Ablauf erneut öffnen.
+
+Die Testversion hat keine Owner-Rechte und verwendet keine echten Credits. Wer die Testversion installiert, kann lokal alle Bearbeitungsfunktionen testen. Für die Verteilung an eingeladene Nutzer ist ein eigener Produktivbuild mit HTTPS-Origin und deaktiviertem Testmodus erforderlich. Die [Anleitung für Joels Server, Aktivierung und Credits](Server/README.md) beschreibt die Einrichtung mit Cloudflare Workers Free und die Grenzen der Missbrauchserkennung. Ein aktiver Server oder gültiger Owner-Code ist nicht Teil dieses Repositories.
+
+**Bestehende Projekte erhalten.** SwiftData-Modell, Ordnerstruktur und Bundle-ID bleiben gleich. Die neuen Felder im Schnittplan sind optional. Vor dem Update ein Gerätebackup erstellen und die vorhandene App nicht löschen. Bei Signulous dieselbe Bundle-ID, Signieridentität und App-Gruppe beibehalten. Eine Neuinstallation oder geänderte Identität kann den Zugriff auf den bisherigen App-Container und den Schlüsselbund verhindern.
+
+**Ditto-Build.** Xcode 26, Scheme `PocketStudio`, Konfiguration Release, generisches iOS-Gerät, Bundle-ID `studio.pocket.creator`, Version 2.0 (2). Für die unsignierte IPA im Stammordner auf einem Mac ausführen.
+
+```bash
+set -euo pipefail
+out="$(mktemp -d)"
+xcodebuild build -project PocketStudio.xcodeproj -scheme PocketStudio \
+  -configuration Release -destination 'generic/platform=iOS' \
+  -derivedDataPath "$out/DerivedData" CODE_SIGNING_ALLOWED=NO
+mkdir "$out/Payload"
+ditto "$out/DerivedData/Build/Products/Release-iphoneos/PocketStudio.app" "$out/Payload/PocketStudio.app"
+xcrun lipo "$out/Payload/PocketStudio.app/PocketStudio" -verify_arch arm64
+ditto -c -k --keepParent "$out/Payload" "$out/PocketStudio-unsigned.ipa"
+unzip -tq "$out/PocketStudio-unsigned.ipa"
+echo "$out/PocketStudio-unsigned.ipa"
+```
+
+Die Signierung übernimmt Joel. Keine Zertifikate oder Zugangsdaten ins Repository legen.
+
 ## Einstieg in Xcode
 
 1. Auf einem Mac mit Xcode 26 oder neuer und dem iOS-26-SDK `PocketStudio.xcodeproj` öffnen. Das gemeinsame Scheme heißt `PocketStudio`.
@@ -9,7 +35,7 @@ Native iPhone-App für iOS 26 mit deutscher SwiftUI-Oberfläche, Liquid Glass un
 3. Ein iPhone mit iOS 26 oder einen installierten Simulator wählen. Mit ⌘R starten und mit ⌘U die Tests ausführen. Für lokale KI, Berechtigungen und Hardware-Encoder ein echtes Gerät verwenden.
 4. Zum Einstieg lässt sich `Tests/Fixture.mp4` über Dateien importieren. Die Datei enthält ein bewegtes Testmuster und einen Prüfton mit Pause. Für Untertitel wird ein eigenes Video mit Sprache benötigt.
 
-Die App hat keine Drittanbieter-Abhängigkeiten, API-Schlüssel, In-App-Käufe oder eingebauten Wasserzeichen. Python und FFmpeg sind nur für den separaten Kontrolltest nötig.
+Die iPhone-App nutzt Apple-Frameworks und enthält keine API-Schlüssel, In-App-Käufe oder Wasserzeichen. Python und FFmpeg sind nur für den separaten Kontrolltest nötig.
 
 Für die Kommandozeile zuerst ein installiertes Ziel ermitteln.
 
@@ -39,11 +65,11 @@ Den Gerätenamen an die lokale Liste anpassen. Das Projekt ist auf Swift-Sprachm
 
 1. AVAssetReader liest PCM-Puffer. Pro halber Sekunde ermittelt die App den höchsten gemessenen Effektivpegel. Die Stille-Schwelle hängt vom Spitzenwert ab.
 2. Für Deutsch oder Englisch wird nach Freigabe mit Speech ausschließlich lokal transkribiert. Die Sprache wird im Profil oder im Schnittdialog gewählt. Die App teilt lange Aufnahmen dazu in maximal 48 Sekunden lange Audioabschnitte. Wortgrenzen an diesen Stellen können ungenau sein. Nicht erfolgreich transkribierte Blöcke werden in der Übersicht gezählt.
-3. Zweimal pro Sekunde wird ein verkleinertes Bild ausgewertet. Helligkeit und Unterschiede zwischen Grauwert-Rastern liefern Anhaltspunkte für Leerstellen und Szenenwechsel. Vision sucht ungefähr alle zwei Sekunden und bei starken Bildwechseln nach Gesichtern.
+3. Zweimal pro Sekunde wird ein verkleinertes Bild ausgewertet. Helligkeit und Unterschiede zwischen Grauwert-Rastern liefern Anhaltspunkte für Leerstellen und Szenenwechsel. Vision sucht ungefähr jede Sekunde und bei starken Bildwechseln nach Gesichtern.
 4. Die App kombiniert Bildwechsel, Tonpegel und verfügbare Wortzeiten. Sie puffert Schnittgrenzen, schützt erkannte Wörter bei Szenenschnitten und kann häufige Fülllaute und nahe Wortdopplungen entfernen. Die sechs Profile ändern unter anderem Zoom, Gewichtung der Bildwechsel, Blenden und Untertitelanimation.
 5. Die Übersicht enthält die ermittelten Messwerte. Fortschritt bezieht sich auf verarbeitete Analyseabschnitte. Beim Abbrechen bleibt der bisherige Schnitt erhalten. Bei fehlender Spracherkennung arbeiten Bild- und Tonanalyse weiter. Manuelle Untertitel bleiben verfügbar.
 
-Die Auswahlregeln sind Heuristiken. Sie können beabsichtigte Wiederholungen und dramaturgische Pausen entfernen. Es gibt keine semantische Prüfung beliebiger Versprecher. Der horizontale Fokus verwendet die mittlere Position im Sinne des Medians der jeweils größten Gesichter pro Abschnitt. Er erkennt keinen aktiven Sprecher und folgt Personen nicht kontinuierlich.
+Die Auswahlregeln sind Heuristiken. Sie können beabsichtigte Wiederholungen und dramaturgische Pausen entfernen. Es gibt keine semantische Prüfung beliebiger Versprecher. Die optionale Gesichtsverfolgung interpoliert geglättete Positionen des jeweils größten erkannten Gesichts. Der Verlauf bleibt beim Teilen an den Quellzeiten verankert. Auf Wunsch lässt sich die Verfolgung lösen. Bei Gruppen wird der aktive Sprecher nicht zuverlässig identifiziert.
 
 Untertitel lassen sich in der Timeline öffnen. Die Hervorhebung folgt den von Speech gelieferten Segmenten, die mehrere Wörter umfassen können. Wortzeiten sind einzeln korrigierbar. Ändert sich beim Umschreiben die Wortanzahl, werden die nicht mehr passenden Wortmarken entfernt. Untertitel bleiben als Text sichtbar. Der MP4-Export brennt sichtbare Ebenen ein. SRT enthält nur Text und Zeitangaben.
 
@@ -58,10 +84,10 @@ Untertitel lassen sich in der Timeline öffnen. Die Hervorhebung folgt den von S
 
 Die Vorschau und der Export benutzen eine gemeinsame AVMutableComposition mit Core-Image-Filtern und Audiomix. Die Bearbeitungsvorschau hat eine kurze Kante von 540 Pixeln. Ein begrenzter Cache hält gerenderte Textvarianten vor. Die Plattformmarkierungen sind ungefähre Sicherheitsbereiche für TikTok, Reels und Shorts und erscheinen nur in der Vorschau.
 
-Im Exportdialog MP4 mit H.264 oder HEVC, 720, 1080 oder 2160 Pixeln an der kurzen Kante und 24, 30 oder 60 Bildern/s wählen. 4K setzt mindestens eine Quelle mit mindestens 2160 Pixeln an der kurzen Kante voraus, 60 fps mindestens eine Quelle mit nominell 59 fps oder mehr. Geräte- und Presetgrenzen können den Export verhindern. Die App kontrolliert nach dem Export Abspielbarkeit, Auflösung, nominelle Bildrate, Codec und die erwarteten Spuren. Diese Laufzeitprüfung misst keine Lautstärke. Stumme Originale bleiben ohne zusätzliche Musik stumm.
+Im Exportdialog MP4 mit H.264 oder HEVC, 720, 1080 oder 2160 Pixeln an der kurzen Kante und 24, 30 oder 60 Bildern/s wählen. 4K setzt mindestens eine Quelle mit mindestens 2160 Pixeln an der kurzen Kante voraus, 60 fps mindestens eine Quelle mit nominell 59 fps oder mehr. AVAssetReader und AVAssetWriter schreiben das angeforderte Raster mit explizitem Codec und AAC-Ton. Vorschau und Export verwenden einen eigenen AVVideoCompositing-Renderer mit identischen Schnittzeiten und Transformationen. Die App kontrolliert Abspielbarkeit, Auflösung, Dauer, Codec, erwartete Spuren und ein decodiertes Bild. Die Bildrate wird im nativen Test geprüft. Diese Laufzeitprüfung misst keine Lautstärke. Stumme Originale bleiben ohne zusätzliche Musik stumm.
 
 - Fotos werden mit PhotosPicker ausgewählt. Die Berechtigung zum Hinzufügen in Fotos wird erst beim Speichern angefragt. Dateien sind über den Systemdialog zugänglich. Die App benötigt kein Mikrofon.
-- Die App sendet keine Medien an einen eigenen Server. Systemdienste können ausgewählte Dateien aus iCloud laden. Gerätebackups und bewusstes Teilen folgen den Systemeinstellungen.
+- Die App sendet keine Medien an einen eigenen Server. Im Produktivbetrieb werden für die Kontoverwaltung und Credits unter anderem Projekt-IDs und Dateiprüfsummen übermittelt. Systemdienste können ausgewählte Dateien aus iCloud laden. Gerätebackups und bewusstes Teilen folgen den Systemeinstellungen.
 - SwiftData speichert Projektname, Änderungsdatum, ID und den codierten Schnittplan. Kopien liegen unter `Application Support/Studio/<UUID>`. Beim regulären Schließen entfernt die App nicht mehr referenzierte Projektkopien. Das Löschen eines Projekts entfernt seinen Ordner. Originaldateien bleiben erhalten.
 - Während Import, Analyse und Export die App geöffnet lassen. Beim Wechsel in den Hintergrund werden laufende Aufgaben zum Abbruch aufgefordert. Ein bereits laufender Dateikopiervorgang kann noch zu Ende laufen. Abgebrochene Exporte werden verworfen. Fertige temporäre Exporte zum Teilen werden beim nächsten App-Start bereinigt, daher vorher sichern.
 
@@ -72,7 +98,9 @@ Im Exportdialog MP4 mit H.264 oder HEVC, 720, 1080 oder 2160 Pixeln an der kurze
 | App/Studio.swift | Einstieg, Tabs, SwiftData, Photos-Transfer |
 | App/Editor.swift | Player, Timeline, Import, Undo und Autosave |
 | App/Timeline.swift | Datenmodell, Schnittplanung, Highlights und SRT |
-| App/Engine.swift | Medienkopien, Bildkomposition, Audiomix und MP4 |
+| App/Welcome.swift | Begrüßung und interaktives Tutorial |
+| App/Accounts.swift und Server | Schlüsselbund, Invites, Owner, Credit-Verlauf und Backend |
+| App/Engine.swift und App/MP4.swift | Medienkopien, Bildkomposition, Audiomix und MP4 |
 | App/Analyzer.swift | Audio, Speech, Bildanalyse und Vision |
 | App/Panels.swift | Clip-, Ebenen-, Analyse- und Exportdialoge |
 | App/Creator.swift | Foundation Models, Teleprompter und Thumbnail |
@@ -90,11 +118,15 @@ swiftc App/Timeline.swift Checks/main.swift -o /tmp/pocket-check
 python3 Checks/media.py
 ```
 
-15 Prüfungen bestanden, darunter Schnitt mit Tempo, Reihenfolge, ungültige Randposition, SRT, JSON-Dateirücklesen, drei Formate, Stille, Wortschutz, Füllwörter, Untertitelsynchronität, Gesichtsfokus, Highlights und Szenengrenzen. Weitere 100 Varianten prüften die Erhaltung der Gesamtdauer und lückenlose Quellgrenzen beim Teilen.
+27 Prüfungen bestanden, darunter Schnitt mit Tempo, Reihenfolge, ungültige Randposition, SRT, JSON-Dateirücklesen, drei Formate, Stille, Wortschutz, Füllwörter, Untertitelsynchronität, Gesichtsfokus, Highlights und Szenengrenzen. Weitere 100 Varianten prüften die Erhaltung der Gesamtdauer und lückenlose Quellgrenzen beim Teilen.
 
-Der Python-Test benötigt ffmpeg, ffprobe und swiftc. Er las den sechssekündigen Testfilm ein, übergab gemessene Pegel an die Swift-Schnittplanung und renderte deren Zeitbereiche 0–2,70 s und 3,86–6 s mit FFmpeg. Alle drei Ausgaben mit 720 × 1280, 1280 × 720 und 720 × 720 Pixeln ließen sich vollständig dekodieren. Videodauer jeweils 4,80 s, H.264 und AAC mit messbarem Ton. Das ist eine unabhängige Kontrolle der Schnittliste. Der Apple-Renderer war an diesem Lauf nicht beteiligt.
+Der Python-Test benötigt ffmpeg, ffprobe und swiftc. Er las den sechssekündigen Testfilm ein, übergab gemessene Pegel an die Swift-Schnittplanung und renderte deren Zeitbereiche 0–2,70 s und 3,86–6 s mit FFmpeg. Alle sechs Ausgaben bei 30 fps mit 1080 × 1920, 1920 × 1080 und 1080 × 1080 Pixeln ließen sich vollständig dekodieren. Videodauer jeweils 4,80 s, H.264 oder HEVC und AAC mit messbarem Ton. Das ist eine unabhängige Kontrolle der Schnittliste. Der Apple-Renderer war an diesem Lauf nicht beteiligt.
 
-**Noch auszuführen.** Das XCTest-Target prüft mit einer In-Memory-SwiftData-Datenbank sowie einem echten Testfilm Medienkopie, Analyse, Clip-Reihenfolge, SRT, H.264-Export für alle drei Formate, decodiertes Bild und Audiopegel. Diese Tests wurden hier nicht gestartet. Für eine Freigabe sind zusätzlich mindestens folgende manuelle Prüfungen erforderlich.
+Ein mit dem Timeline-Code aus Version 1 geschriebenes Projekt in `Checks/legacy.json` wurde erfolgreich geladen. Die Serverprüfungen liefen mit Node.js 24, SQLite und lokalem Wrangler über HTTPS. Der Cloudflare-Build wurde per Dry Run geprüft. Es wurde kein Server veröffentlicht.
+
+**Native Tests für Ditto.** Das Scheme `PocketStudioTour` enthält den Oberflächentest für das Onboarding im lokalen Modus. Das reguläre Scheme `PocketStudio` enthält den Wiedergabetest und die sechs 1080p-Exportfälle. Für die Fotos-Prüfung in Xcode unter Test → Environment Variables ausdrücklich `POCKET_TEST_PHOTOS=1` setzen und auf einem Testgerät die Berechtigung erteilen. Dieser Test speichert ein echtes Video in der Galerie. Ohne diese Variable wird er übersprungen.
+
+**Noch auszuführen.** Das XCTest-Target prüft mit einer In-Memory-SwiftData-Datenbank sowie einem echten Testfilm Medienkopie, Analyse, Clip-Reihenfolge, SRT, Live-Vorschau, H.264- und HEVC-Export für alle drei Formate, decodiertes Bild und Audiopegel. Diese Tests wurden hier nicht gestartet. Für eine Freigabe sind zusätzlich mindestens folgende manuelle Prüfungen erforderlich.
 
 - Build und Bedienung auf iOS 26, kleine Displays, Liquid Glass, VoiceOver und Haptik.
 - Mehrfachauswahl aus Fotos und Dateien, Cloud-Dateien, rotiertes iPhone-Video, HDR, variable Framerate und gemischte Quellen.
@@ -111,7 +143,7 @@ Der Job prüft vor der Runner-Zuweisung GitHub.com, öffentliche Sichtbarkeit un
 
 1. In einem bereits öffentlichen, zugeordneten Repository unter **Actions → Pocket Studio · iOS 26 MP4 → Run workflow** den geprüften Branch und einen Standard-Runner wählen. Bei der Meldung „The job was not acquired by Runner“ hat GitHub keine Maschine zugewiesen. In diesem Fall hilft gegebenenfalls ein Wechsel zwischen ARM und Intel. Für einen erneuten Test einen neuen manuellen Lauf anlegen.
 2. `Checks/ci.py` wählt das höchste installierte stabile Xcode 26 und ein verfügbares iPhone mit iOS 26. Fehlt eines davon, schlägt der Job fehl. Die benötigten Simulatoren werden nicht nachinstalliert.
-3. `xcodebuild build-for-testing` baut App und XCTest-Target. `test-without-building` führt die Tests aus demselben Build aus. Der native Test ruft den AVFoundation-Exporter der App mit dem Testfilm auf. Er prüft Abspielbarkeit, H.264, Dauer, Auflösung, Bildkontrast an zwei Zeitpunkten und den gemessenen Audiopegel in drei Formaten.
-4. `xcresulttool` und der Prüfcode verlangen erfolgreiche Ergebnisse für beide Testmethoden. Die Werte stehen im Jobprotokoll. Die MP4-Dateien werden im Simulator nach der Prüfung gelöscht. HEVC, Hardware-Encoding auf einem echten iPhone und Speichern in Fotos bleiben separate Gerätetests.
+3. `xcodebuild build-for-testing` baut App und XCTest-Target. `test-without-building` führt die Tests aus demselben Build aus. Der native Test ruft den AVFoundation-Exporter der App mit dem Testfilm auf. Er prüft Abspielbarkeit, H.264 und HEVC, Dauer, Auflösung, Bildkontrast an zwei Zeitpunkten und den gemessenen Audiopegel in drei Formaten.
+4. `xcresulttool` und der Prüfcode verlangen erfolgreiche Ergebnisse für Projekt-, Vorschau- und Exporttest. Die Werte stehen im Jobprotokoll. Die MP4-Dateien werden im Simulator nach der Prüfung gelöscht. Hardware-Encoding auf einem echten iPhone und Speichern in Fotos bleiben separate Gerätetests.
 
 Lokal geprüft wurden die Workflow-Syntax mit actionlint, die Shell-Syntax, die Auswahllogik und die Auswertung synthetischer Testergebnisse. Es liegt kein nativer Buildnachweis aus GitHub Actions vor.
