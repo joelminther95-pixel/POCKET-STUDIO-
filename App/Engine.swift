@@ -8,7 +8,88 @@ struct StudioError: LocalizedError {
   init(_ message: String) { self.message = message }
   var errorDescription: String? { message }
 }
+enum MediaDiagnostics {
+  static func describe(_ error: Error) -> String {
+    var lines = [String]()
+    var next: NSError? = error as NSError
+    while let e = next, lines.count < 5 {
+      let detail = [
+        e.localizedDescription, e.localizedFailureReason, e.localizedRecoverySuggestion,
+      ]
+      .compactMap { $0 }.joined(separator: " ")
+      lines.append("\(detail) [\(e.domain) \(e.code)]")
+      next = e.userInfo[NSUnderlyingErrorKey] as? NSError
+    }
+    return lines.joined(separator: "\n")
+  }
+
+  static func playback(_ player: AVPlayer, _ item: AVPlayerItem, cause: Error? = nil) -> String {
+    let path =
+      item.videoComposition == nil
+      ? "Original"
+      : (item.videoComposition?.customVideoCompositorClass == nil ? "AVFoundation" : "Core Image")
+    let t = player.currentTime().seconds
+    var lines = [
+      "\(path) · \(t.isFinite ? t.clock : "–") · Player \(player.status.rawValue) / Item \(item.status.rawValue)"
+    ]
+    let audio = AVAudioSession.sharedInstance()
+    let route = audio.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ", ")
+    lines.append(
+      "Audio · \(route) · System \(Int(audio.outputVolume * 100)) % · Player \(player.isMuted ? 0 : Int(player.volume * 100)) %"
+    )
+    if let cause = cause ?? item.error ?? player.error { lines.append(describe(cause)) }
+    if let event = item.errorLog()?.events.last {
+      lines.append("\(event.errorDomain) \(event.errorStatusCode) \(event.errorComment ?? "")")
+    }
+    if let reason = player.reasonForWaitingToPlay { lines.append(reason.rawValue) }
+    return lines.joined(separator: "\n")
+  }
+
+  static func sourceReport(_ url: URL) async throws -> String {
+    let source = try Files.source(url)
+    let video = try await Files.videoTrack(source)
+    let (size, transform, rate, formats, range) = try await video.load(
+      .naturalSize, .preferredTransform, .nominalFrameRate, .formatDescriptions, .timeRange)
+    let rect = CGRect(origin: .zero, size: size).applying(transform)
+    let codec =
+      formats.first.map { desc -> String in
+        var bytes = CMFormatDescriptionGetMediaSubType(desc).bigEndian
+        return withUnsafeBytes(of: &bytes) { String(decoding: $0, as: UTF8.self) }
+      } ?? "?"
+    let audio = try await source.loadTracks(withMediaType: .audio)
+    let rotation = Int((atan2(transform.b, transform.a) * 180 / .pi).rounded())
+    return
+      "\(codec) · \(Int(rect.width)) × \(Int(rect.height)) · \(rotation)° · \(rate) fps · \(range.duration.seconds.clock) · Tonspuren \(audio.count)"
+  }
+
+  static func activate() throws {
+    let audio = AVAudioSession.sharedInstance()
+    try audio.setCategory(.playback, mode: .moviePlayback)
+    try audio.setActive(true)
+  }
+}
+
 enum Files {
+  static func source(_ url: URL) throws -> AVURLAsset {
+    guard FileManager.default.isReadableFile(atPath: url.path),
+      (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > 0
+    else {
+      throw StudioError("Lokale Mediendatei fehlt oder ist leer · " + url.lastPathComponent)
+    }
+    return AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+  }
+
+  static func videoTrack(_ asset: AVURLAsset) async throws -> AVAssetTrack {
+    guard try await asset.load(.isPlayable) else {
+      throw StudioError("iOS kann die Quelle nicht abspielen · " + asset.url.lastPathComponent)
+    }
+    for track in try await asset.loadTracks(withMediaType: .video) {
+      let (enabled, size, range) = try await track.load(.isEnabled, .naturalSize, .timeRange)
+      if enabled, size.width > 0, size.height > 0, range.duration.seconds > 0 { return track }
+    }
+    throw StudioError("Keine aktive Videospur · " + asset.url.lastPathComponent)
+  }
+
   static let base = URL.applicationSupportDirectory.appending(path: "Studio")
   static func folder(_ id: UUID) -> URL { base.appending(path: id.uuidString) }
   static func temp(_ ext: String) -> URL {
@@ -18,7 +99,7 @@ enum Files {
     let active = url.startAccessingSecurityScopedResource()
     defer { if active { url.stopAccessingSecurityScopedResource() } }
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let name = UUID().uuidString + "." + url.pathExtension
+    let name = UUID().uuidString + "." + (url.pathExtension.isEmpty ? "mov" : url.pathExtension)
     try FileManager.default.copyItem(at: url, to: folder.appending(path: name))
     return name
   }
@@ -33,15 +114,18 @@ enum Files {
     let name = try copy(url, to: folder)
     let dest = folder.appending(path: name)
     do {
-      let asset = AVURLAsset(url: dest)
-      guard let track = try await asset.loadTracks(withMediaType: .video).first else {
-        throw StudioError("Keine Videospur gefunden.")
-      }
+      let asset = try source(dest)
+      let track = try await videoTrack(asset)
       let range = try await track.load(.timeRange)
       let end = range.end.seconds
       guard end.isFinite, range.duration.seconds >= 0.2 else {
         throw StudioError("Video ist zu kurz.")
       }
+      let probe = AVAssetImageGenerator(asset: asset)
+      probe.maximumSize = CGSize(width: 192, height: 192)
+      probe.appliesPreferredTrackTransform = true
+      _ = try await probe.image(at: timecode(max(0, range.start.seconds) + 0.1))
+      try Task.checkCancellation()
       return Clip(
         file: name, length: end, lower: max(0, range.start.seconds), upper: end,
         sourceStart: max(0, range.start.seconds))
@@ -51,6 +135,9 @@ enum Files {
     }
   }
   static func save(_ url: URL) async throws {
+    guard FileManager.default.isReadableFile(atPath: url.path) else {
+      throw StudioError("Die fertige MP4 ist nicht mehr verfügbar. Erstelle sie erneut.")
+    }
     let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
     guard status == .authorized || status == .limited else {
       throw StudioError("Bitte erlaube in den Einstellungen das Hinzufügen zu Fotos.")
@@ -67,11 +154,13 @@ struct Prepared {
   var asset: AVMutableComposition
   var video: AVMutableVideoComposition
   var mix: AVMutableAudioMix
+  var duration: CMTime
+  var audioEnd: Double
   var sound: Bool
   func playerItem() -> AVPlayerItem {
     let item = AVPlayerItem(asset: asset)
     item.videoComposition = video
-    item.audioMix = mix
+    if sound { item.audioMix = mix }
     return item
   }
 }
@@ -150,6 +239,84 @@ final class Ink {
   }
 }
 enum Engine {
+  // For a full, unedited take, let AVPlayer handle the camera matrix, HDR and audio directly.
+  static func preview(_ m: Movie, _ folder: URL) async throws -> AVPlayerItem {
+    if m.clips.count == 1, m.layers.isEmpty, let c = m.clips.first,
+      c.lower == 0, c.upper == c.length, c.speed == 1, c.volume == 1,
+      c.zoom == 1, c.endZoom == 1, c.focus == 0.5, c.focusPath == nil,
+      !c.fade, c.brightness == 0, c.contrast == 1, c.saturation == 1
+    {
+      let asset = try Files.source(folder.appending(path: c.file))
+      _ = try await Files.videoTrack(asset)
+      let duration = try await asset.load(.duration)
+      if abs(duration.seconds - c.upper) < 0.05 {
+        let item = AVPlayerItem(asset: asset)
+        item.forwardPlaybackEndTime = timecode(c.upper)
+        return item
+      }
+    }
+    return try await prepare(m, folder, pixels: 540, fps: 30).playerItem()
+  }
+
+  static func placement(
+    _ natural: CGSize, _ transform: CGAffineTransform, _ canvas: CGSize,
+    _ clip: Clip, _ local: Double
+  ) -> CGAffineTransform {
+    let rect = CGRect(origin: .zero, size: natural).applying(transform).standardized
+    let sx = canvas.width / rect.width
+    let sy = canvas.height / rect.height
+    let zoom = clip.zoom + (clip.endZoom - clip.zoom) * local / clip.duration
+    let scale = (clip.fit ? min(sx, sy) : max(sx, sy)) * zoom
+    let w = rect.width * scale
+    let x =
+      w > canvas.width
+      ? min(0, max(canvas.width - w, canvas.width / 2 - w * clip.horizontalFocus(at: local)))
+      : (canvas.width - w) / 2
+    return transform.concatenating(.init(scaleX: scale, y: scale))
+      .concatenating(
+        .init(translationX: x - rect.minX * scale, y: canvas.height / 2 - rect.midY * scale))
+  }
+
+  static func instruction(
+    _ track: AVCompositionTrack, _ range: CMTimeRange, _ natural: CGSize,
+    _ transform: CGAffineTransform, _ size: CGSize, _ c: Clip
+  )
+    -> AVMutableVideoCompositionInstruction
+  {
+    let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
+    let instruction = AVMutableVideoCompositionInstruction()
+    instruction.timeRange = range
+    instruction.layerInstructions = [layer]
+    let points = (c.focusPath ?? []).map { ($0.sourceTime - c.lower) / c.speed }
+      .filter { $0 > 0 && $0 < c.duration }.sorted()
+    var start = range.start
+    var previous = placement(natural, transform, size, c, 0)
+    for t in points + [c.duration] {
+      let end = range.start + timecode(t)
+      guard end > start else { continue }
+      let next = placement(natural, transform, size, c, t)
+      if previous == next {
+        layer.setTransform(previous, at: start)
+      } else {
+        layer.setTransformRamp(
+          fromStart: previous, toEnd: next,
+          timeRange: CMTimeRange(start: start, end: end))
+      }
+      start = end
+      previous = next
+    }
+    if c.fade {
+      let d = timecode(min(0.22, c.duration / 2))
+      layer.setOpacityRamp(
+        fromStartOpacity: 0, toEndOpacity: 1,
+        timeRange: CMTimeRange(start: range.start, duration: d))
+      layer.setOpacityRamp(
+        fromStartOpacity: 1, toEndOpacity: 0,
+        timeRange: CMTimeRange(start: range.end - d, duration: d))
+    }
+    return instruction
+  }
+
   static func prepare(_ m: Movie, _ folder: URL, pixels: Int, fps: Int, exporting: Bool = false)
     async throws -> Prepared
   {
@@ -160,11 +327,16 @@ enum Engine {
     else { throw StudioError("Füge zuerst ein Video hinzu.") }
     var params: [AVAudioMixInputParameters] = []
     var shots: [Shot] = []
+    video.naturalTimeScale = 60000
+    video.preferredTransform = .identity
+    var native: [AVMutableVideoCompositionInstruction] = []
+    var sources: [String: AVURLAsset] = [:]
     let size = m.format.size(pixels)
 
     var cursor = CMTime.zero
     var has4K = false
     var maxRate: Float = 0
+    var audioEnd = 0.0
     var primaryAudio: (AVMutableCompositionTrack, AVMutableAudioMixInputParameters)?
     func sound(
       _ source: AVAssetTrack, range: CMTimeRange, at: CMTime, speed: Double, gain: Double,
@@ -190,9 +362,12 @@ enum Engine {
       }
       let start = at + timecode((actual.start - range.start).seconds / speed)
       try track.insertTimeRange(actual, of: source, at: start)
-      track.scaleTimeRange(
-        CMTimeRange(start: start, duration: actual.duration),
-        toDuration: timecode(actual.duration.seconds / speed))
+      if speed != 1 {
+        track.scaleTimeRange(
+          CMTimeRange(start: start, duration: actual.duration),
+          toDuration: timecode(actual.duration.seconds / speed))
+      }
+      audioEnd = max(audioEnd, start.seconds + actual.duration.seconds / speed)
       input.setVolume(Float(gain), at: start)
     }
     for c in m.clips {
@@ -200,10 +375,9 @@ enum Engine {
         throw StudioError("Ungültige Schnittgrenzen.")
       }
       try Task.checkCancellation()
-      let src = AVURLAsset(url: folder.appending(path: c.file))
-      guard let v = try await src.loadTracks(withMediaType: .video).first else {
-        throw StudioError("Video fehlt oder ist nicht lesbar.")
-      }
+      let src = try sources[c.file] ?? Files.source(folder.appending(path: c.file))
+      sources[c.file] = src
+      let v = try await Files.videoTrack(src)
       let (natural, transform, rate) = try await v.load(
         .naturalSize, .preferredTransform, .nominalFrameRate)
       has4K = has4K || min(natural.width, natural.height) >= 2160
@@ -215,7 +389,11 @@ enum Engine {
       guard range.duration.seconds > 0 else { throw StudioError("Schnitt außerhalb des Videos.") }
       try video.insertTimeRange(range, of: v, at: cursor)
       let d = timecode(c.duration)
-      video.scaleTimeRange(CMTimeRange(start: cursor, duration: range.duration), toDuration: d)
+      if range.duration != d {
+        video.scaleTimeRange(CMTimeRange(start: cursor, duration: range.duration), toDuration: d)
+      }
+      native.append(
+        instruction(video, CMTimeRange(start: cursor, duration: d), natural, transform, size, c))
       if let a = try await src.loadTracks(withMediaType: .audio).first {
         try await sound(a, range: range, at: cursor, speed: c.speed, gain: c.volume, primary: true)
       }
@@ -248,14 +426,25 @@ enum Engine {
     let mix = AVMutableAudioMix()
     mix.inputParameters = params
     let comp = AVMutableVideoComposition()
-    comp.customVideoCompositorClass = StudioCompositor.self
-    comp.instructions = [
-      StudioInstruction(
-        id: video.trackID, duration: cursor, shots: shots, overlays: inks, folder: folder)
-    ]
+    if inks.isEmpty
+      && m.clips.allSatisfy({ $0.brightness == 0 && $0.contrast == 1 && $0.saturation == 1 })
+    {
+      comp.instructions = native
+    } else {
+      comp.customVideoCompositorClass = StudioCompositor.self
+      comp.instructions = [
+        StudioInstruction(
+          id: video.trackID, duration: cursor, shots: shots, overlays: inks, folder: folder)
+      ]
+    }
     comp.renderSize = size
+    comp.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+    comp.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+    comp.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
     comp.frameDuration = CMTime(value: 1, timescale: Int32(fps))
-    return Prepared(asset: asset, video: comp, mix: mix, sound: !params.isEmpty)
+    return Prepared(
+      asset: asset, video: comp, mix: mix, duration: cursor,
+      audioEnd: min(audioEnd, cursor.seconds), sound: !params.isEmpty)
   }
 }
 

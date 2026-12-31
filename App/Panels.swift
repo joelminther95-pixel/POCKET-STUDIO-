@@ -269,6 +269,7 @@ struct AutoPanel: View {
       do {
         let ready = try await Engine.prepare(p.movie, folder, pixels: 540, fps: 30)
         try Task.checkCancellation()
+        try MediaDiagnostics.activate()
         preview.replaceCurrentItem(with: ready.playerItem())
       } catch { if !Task.isCancelled { message = error.localizedDescription } }
     }.onDisappear {
@@ -465,7 +466,7 @@ struct ExportPanel: View {
             do {
               try await Files.save(url)
               message = "Video gesichert."
-            } catch { message = error.localizedDescription }
+            } catch { message = "Fotos · " + MediaDiagnostics.describe(error) }
           }
         }.disabled(saving).buttonStyle(.glassProminent)
         Button("Weitere Version") { self.url = nil }
@@ -499,7 +500,9 @@ struct ExportPanel: View {
           srt = file
         }
         let p = try await Engine.prepare(movie, folder, pixels: 540, fps: 30)
-        player.replaceCurrentItem(with: p.playerItem())
+        try Task.checkCancellation()
+        if job == nil && url == nil { player.replaceCurrentItem(with: p.playerItem()) }
+        try MediaDiagnostics.activate()
       } catch { if !Task.isCancelled { message = error.localizedDescription } }
     }.onDisappear {
       job?.cancel()
@@ -531,7 +534,13 @@ struct ExportPanel: View {
             receipt = "Video fertig. Gutschrift nicht bestätigt: " + error.localizedDescription
           }
         }
-      } catch { if !Task.isCancelled { message = error.localizedDescription } }
+      } catch {
+        if !Task.isCancelled {
+          message =
+            "MP4 · \(hevc ? "HEVC" : "H.264") · \(pixels)p/\(fps) · "
+            + MediaDiagnostics.describe(error)
+        }
+      }
     }
   }
 }

@@ -13,6 +13,10 @@ enum Tool: String, Identifiable {
   case cover = "Thumbnail"
   var id: String { rawValue }
 }
+private struct PreviewKey: Equatable {
+  let movie: Movie
+  let retry: Int
+}
 struct Editor: View {
   @Environment(\.dismiss) var dismiss
   @Environment(\.modelContext) var context
@@ -21,6 +25,9 @@ struct Editor: View {
   @State var movie: Movie
   @State var past: [CutState] = [], future: [CutState] = []
   @State var timeObserver: Any?
+  @State var direct = false
+  @State var retry = 0
+  @State var resumeAudio = false
   @State var seeking = false
   @State var seekID = 0
   @State var scroll = ScrollPosition(edge: .leading)
@@ -50,7 +57,14 @@ struct Editor: View {
         empty
       } else {
         ZStack {
-          PreviewSurface(player: player).aspectRatio(movie.format.size(540), contentMode: .fit)
+          Color.black.aspectRatio(movie.format.size(540), contentMode: .fit)
+            .overlay {
+              PreviewSurface(player: player, fill: direct && movie.clips.first?.fit == false)
+            }.clipped()
+          if !loading && player.currentItem == nil {
+            Button("Vorschau neu laden", systemImage: "arrow.clockwise") { retry += 1 }.buttonStyle(
+              .glass)
+          }
           if loading { ProgressView().padding().glassEffect() }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
         transport
@@ -60,34 +74,47 @@ struct Editor: View {
     }.padding(.horizontal, 12).background(Color.black)
       .sensoryFeedback(.selection, trigger: selected)
       .sensoryFeedback(.impact(weight: .light), trigger: past.count)
-      .task(id: movie) { await reload() }
-      .onAppear {
-        guard timeObserver == nil else { return }
-        timeObserver = player.addPeriodicTimeObserver(forInterval: timecode(1.0 / 30), queue: .main)
-        { t in
-          Task { @MainActor in
-            guard !loading, !seeking, t.seconds.isFinite else { return }
-            playing = player.rate != 0
-            let now = player.currentTime().seconds
-            guard now.isFinite else { return }
-            position = min(movie.duration, max(0, now))
-            if let i = movie.index(at: position), selected != i { selected = i }
-          }
-        }
-      }
+      .task(id: PreviewKey(movie: movie, retry: retry)) { await reload() }
+      .onAppear { observeTime() }
       .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { n in
         if let item = n.object as? AVPlayerItem, item === player.currentItem {
           playing = false
           position = movie.duration
         }
       }
+      .onReceive(
+        NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)
+      ) { _ in
+        resetPlayer()
+        retry += 1
+      }
       .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemFailedToPlayToEndTime)) {
         n in
         if let item = n.object as? AVPlayerItem, item === player.currentItem {
           playing = false
-          message = item.error?.localizedDescription ?? "Wiedergabe unterbrochen."
+          let cause = n.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+          message = MediaDiagnostics.playback(player, item, cause: cause)
+          player.replaceCurrentItem(with: nil)
         }
       }
+      .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification))
+    { n in
+      guard let type = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
+      if type == AVAudioSession.InterruptionType.began.rawValue {
+        resumeAudio = playing
+        player.pause()
+        playing = false
+      } else {
+        let options = n.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+        if resumeAudio
+          && AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume)
+          && phase == .active && tool == nil
+        {
+          play()
+        }
+        resumeAudio = false
+      }
+    }
       .onChange(of: picker) { _, items in
         guard !items.isEmpty else { return }
         perform {
@@ -276,7 +303,10 @@ struct Editor: View {
     }.padding()
   }
   var photos: some View {
-    PhotosPicker(selection: $picker, selectionBehavior: .ordered, matching: .videos) {
+    PhotosPicker(
+      selection: $picker, selectionBehavior: .ordered, matching: .videos,
+      preferredItemEncoding: .current
+    ) {
       Label("Fotos", systemImage: "photo.on.rectangle")
     }
   }
@@ -289,9 +319,7 @@ struct Editor: View {
           player.pause()
           playing = false
         } else {
-          if player.currentTime().seconds >= movie.duration - 0.08 { seek(0) }
-          player.play()
-          playing = true
+          play()
         }
       }.labelStyle(.iconOnly).buttonStyle(.glass).disabled(loading || player.currentItem == nil)
       Spacer()
@@ -399,6 +427,18 @@ struct Editor: View {
         } label: {
           Label("Einfügen", systemImage: "plus.circle")
         }
+        Button("Diagnose", systemImage: "waveform.path.ecg") {
+          guard movie.clips.indices.contains(selected) else { return }
+          let url = folder.appending(path: movie.clips[selected].file)
+          let report =
+            player.currentItem.map { MediaDiagnostics.playback(player, $0) } ?? "Kein Player-Item"
+          Task {
+            do {
+              let source = try await MediaDiagnostics.sourceReport(url)
+              message = source + "\n" + report
+            } catch { message = MediaDiagnostics.describe(error) + "\n" + report }
+          }
+        }
         Button("Zurück", systemImage: "arrow.left") { move(-1) }.disabled(selected == 0)
         Button("Vor", systemImage: "arrow.right") { move(1) }.disabled(
           selected + 1 >= movie.clips.count)
@@ -464,7 +504,7 @@ struct Editor: View {
         picker = []
       }
       do { try await action() } catch {
-        if !Task.isCancelled { message = error.localizedDescription }
+        if !Task.isCancelled { message = "Import · " + MediaDiagnostics.describe(error) }
       }
     }
   }
@@ -552,7 +592,51 @@ struct Editor: View {
       Task { @MainActor in if seekID == token { seeking = false } }
     }
   }
+  func resetPlayer() {
+    if let timeObserver { player.removeTimeObserver(timeObserver) }
+    timeObserver = nil
+    player.pause()
+    player = AVPlayer()
+    observeTime()
+  }
+
+  func observeTime() {
+    guard timeObserver == nil else { return }
+
+    timeObserver = player.addPeriodicTimeObserver(forInterval: timecode(1.0 / 30), queue: .main) {
+      t in
+      Task { @MainActor in
+        guard !loading, !seeking, t.seconds.isFinite else { return }
+        playing = player.rate != 0
+        let now = player.currentTime().seconds
+        guard now.isFinite else { return }
+        position = min(movie.duration, max(0, now))
+        if let i = movie.index(at: position), selected != i { selected = i }
+      }
+    }
+  }
+
+  func play() {
+    guard let item = player.currentItem else { return }
+    guard item.status == .readyToPlay else {
+      message = MediaDiagnostics.playback(player, item)
+      player.replaceCurrentItem(with: nil)
+      return
+    }
+    do {
+      try MediaDiagnostics.activate()
+      player.isMuted = false
+      player.volume = 1
+      if player.currentTime().seconds >= movie.duration - 0.08 { seek(0) }
+      player.play()
+      playing = true
+    } catch { message = "Audiositzung · " + MediaDiagnostics.describe(error) }
+  }
   func reload() async {
+    if player.status == .failed { resetPlayer() }
+    playing = false
+    seekID += 1
+    seeking = false
     player.pause()
     guard !movie.clips.isEmpty else {
       player.replaceCurrentItem(with: nil)
@@ -562,9 +646,9 @@ struct Editor: View {
     loading = true
     do {
       try await Task.sleep(for: .milliseconds(180))
-      let p = try await Engine.prepare(movie, folder, pixels: 540, fps: 30)
+      let item = try await Engine.preview(movie, folder)
       try Task.checkCancellation()
-      let item = p.playerItem()
+      direct = item.videoComposition == nil
       player.replaceCurrentItem(with: item)
       for _ in 0..<300 {
         if item.status != .unknown { break }
@@ -572,13 +656,13 @@ struct Editor: View {
       }
       try Task.checkCancellation()
       guard item.status == .readyToPlay else {
-        throw item.error ?? StudioError("Vorschau konnte nicht geladen werden.")
+        throw StudioError("Vorschau · " + MediaDiagnostics.playback(player, item))
       }
       seek(position)
     } catch {
       if !Task.isCancelled {
         player.replaceCurrentItem(with: nil)
-        message = error.localizedDescription
+        message = MediaDiagnostics.describe(error)
       }
     }
     if !Task.isCancelled { loading = false }
@@ -677,13 +761,15 @@ final class PlayerCanvas: UIView {
 }
 struct PreviewSurface: UIViewRepresentable {
   let player: AVPlayer
+  var fill = false
   func makeUIView(context: Context) -> PlayerCanvas {
     let v = PlayerCanvas()
-    v.videoLayer.videoGravity = .resizeAspect
+    v.videoLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
     v.videoLayer.player = player
     return v
   }
   func updateUIView(_ uiView: PlayerCanvas, context: Context) {
+    uiView.videoLayer.videoGravity = fill ? .resizeAspectFill : .resizeAspect
     if uiView.videoLayer.player !== player { uiView.videoLayer.player = player }
   }
   static func dismantleUIView(_ uiView: PlayerCanvas, coordinator: ()) {

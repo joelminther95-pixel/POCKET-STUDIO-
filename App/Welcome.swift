@@ -1,13 +1,52 @@
 import AVKit
 import SwiftUI
 
+struct StudioMotion: View {
+  @Environment(\.accessibilityReduceMotion) private var reduce
+  var body: some View {
+    TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduce)) { context in
+      let t =
+        reduce
+        ? 0.0
+        : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 4) * .pi / 2
+      ZStack {
+        ForEach(0..<5, id: \.self) { i in
+          let k = Double(i - 2)
+          RoundedRectangle(cornerRadius: 28)
+            .stroke(
+              LinearGradient(
+                colors: [.white, .cyan, .iris], startPoint: .topLeading, endPoint: .bottomTrailing),
+              lineWidth: 2
+            )
+            .frame(width: 96, height: 128)
+            .rotationEffect(.degrees(k * (16 + 7 * sin(t)) + 12 * sin(t)))
+            .offset(x: k * (12 + 6 * sin(t)), y: 7 * sin(t + k))
+            .opacity(0.38 + Double(i) * 0.14)
+        }
+        Image(systemName: "play.fill").font(.system(size: 32)).padding(23).glassEffect()
+          .scaleEffect(1 + 0.09 * sin(t))
+      }.frame(width: 192, height: 180)
+    }.accessibilityHidden(true)
+  }
+}
+
 struct StudioRoot: View {
+  @Environment(\.accessibilityReduceMotion) private var reduce
+  @State private var launching = true
   @StateObject private var account = Account()
   @AppStorage("intro.v2") private var complete = false
   @Environment(\.scenePhase) private var phase
   var body: some View {
     Group {
-      if account.wallet == nil {
+      if launching && !reduce {
+        VStack(spacing: 20) {
+          StudioMotion()
+          Text("Pocket Studio").font(.largeTitle.bold())
+        }.task {
+          do { try await Task.sleep(for: .milliseconds(1100)) } catch { return }
+          withAnimation(.easeOut(duration: 0.25)) { launching = false }
+        }
+      } else if account.wallet == nil {
         Welcome()
       } else if !complete {
         Tour { complete = true }
@@ -42,15 +81,7 @@ struct Welcome: View {
       .ignoresSafeArea()
       ScrollView {
         VStack(spacing: 24) {
-          ZStack {
-            ForEach(0..<5, id: \.self) { i in
-              RoundedRectangle(cornerRadius: 34).stroke(spectrum, lineWidth: 1.6)
-                .frame(width: 100, height: 140)
-                .rotationEffect(.degrees(entered ? Double(i - 2) * 16 : 0))
-                .opacity(0.25 + Double(i) * 0.14)
-            }
-            Image(systemName: "play.fill").font(.system(size: 42)).padding(26).glassEffect()
-          }.frame(height: 210)
+          StudioMotion().frame(height: 210)
           VStack(spacing: 8) {
             Text("Pocket Studio").font(.system(size: 38, weight: .bold, design: .rounded))
             Text("Dein Schnitt. Dein Stil.").foregroundStyle(.secondary)

@@ -2,9 +2,9 @@
 
 ## Zwei getrennte Betriebsarten
 
-Der ausgelieferte Quellstand ist ein **lokaler Testbuild für Joel und Ditto**. Er öffnet ohne Server das Studio, weist auf den Testbetrieb hin und verbucht keine Credits. Er enthält weder eine Owner-Rolle noch eine Funktion zum Umschalten des Betriebsmodus in der Oberfläche. Jeder mit dieser Test-IPA kann lokal schneiden. Sie ist nicht für die Verteilung als zugangsbeschränkte Produktivversion geeignet.
+Das Scheme `PocketStudio` verwendet in Release und Debug die öffentliche Origin `https://pocket-studio-auth.joelminther1.workers.dev` mit `Service.localTest = false`. Der bestehende Worker muss für diesen App-Build nicht erneut bereitgestellt oder initialisiert werden. Die Anleitung unten gilt für eine Erstinstallation. Die Origin steht in [Accounts.swift](../App/Accounts.swift). Geheimnisse bleiben ausschließlich beim Betreiber.
 
-Für den Produktivbuild sind zwei Konstanten in [App/Accounts.swift](../App/Accounts.swift) zu ändern. Setze `Service.localTest` auf `false` und `Service.origin` auf die vollständige HTTPS-Origin deines Workers ohne Pfad. Fehlt die Adresse oder ist sie ungültig, bleibt der Zugang geschlossen. Ein anderer Server braucht einen neuen Build. Die Adresse darf öffentlich sein. Geheimnisse gehören ausschließlich auf den Server. Der Testmodus erzeugt keine Rechte oder Guthaben auf dem Server.
+Das Scheme `PocketStudioLocal` mit Konfiguration `Local` definiert `POCKET_LOCAL` und startet ohne Server. Es erzeugt keine Rechte oder Guthaben. Jeder mit dieser Test-IPA kann lokal schneiden. Sie ist nur für interne Tests vorgesehen.
 
 ## Kostenlose Bereitstellung durch Joel
 

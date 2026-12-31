@@ -2,15 +2,19 @@
 
 Native iPhone-App für iOS 26 mit deutscher SwiftUI-Oberfläche, Liquid Glass und lokaler Medienverarbeitung. Der Projektstand ist für die erste Prüfung in Xcode vorbereitet. Ein Build mit Apple SDK, ein Test auf einem iPhone und eine native Vorschau stehen aus. Die Linux-Prüfungen weiter unten decken nur einen Teil des Systems ab.
 
-## Version 2 und Übergabe an Ditto
+## Version 2.1 und Übergabe an Ditto
 
-Der Stand auf `main` ist für den **lokalen Test ohne Kontoserver** vorgesehen. Beim ersten Start „Studio ausprobieren“ wählen. Das sechsstufige Tutorial nutzt den mitgelieferten, stummen Beispielclip Abendlicht. Timeline, Teilen, Rückgängig, Bildwechselanalyse und MP4-Ausgabe laufen mit den echten Editorfunktionen. Unter **Profil → Tutorial wiederholen** lässt sich der Ablauf erneut öffnen.
+| Variante | Scheme | Konfiguration | Kontozugriff |
+| --- | --- | --- | --- |
+| Produktion | PocketStudio | Release | `Service.localTest = false`, https://pocket-studio-auth.joelminther1.workers.dev |
+| Editor ohne Server | PocketStudioLocal | Local | `POCKET_LOCAL`, keine Kontoanfragen, keine Owner-Rechte, keine echten Credits |
+| Onboarding-Test | PocketStudioTour | Local | lokaler Testmodus |
 
-Die Testversion hat keine Owner-Rechte und verwendet keine echten Credits. Wer die Testversion installiert, kann lokal alle Bearbeitungsfunktionen testen. Für die Verteilung an eingeladene Nutzer ist ein eigener Produktivbuild mit HTTPS-Origin und deaktiviertem Testmodus erforderlich. Die [Anleitung für Joels Server, Aktivierung und Credits](Server/README.md) beschreibt die Einrichtung mit Cloudflare Workers Free und die Grenzen der Missbrauchserkennung. Ein aktiver Server oder gültiger Owner-Code ist nicht Teil dieses Repositories.
+Für den Offline-Test „Studio ausprobieren“ wählen. Vor dem Flugmodus iCloud-Videos lokal laden. Die Testversion in der Oberfläche heißt „Pocket Local“. Beide IPAs haben dieselbe Bundle-ID und ersetzen einander beim Update. Test-IPA nur intern weitergeben. Der normale Debug-Build verwendet wie Release den Live-Server. Es gibt keinen Schalter im Produktivbuild. Das [Backend](Server/README.md) ist vom Medienpfad getrennt. Nur die Anmeldung und die serverseitigen Kontoaktionen brauchen im Produktivbuild die Verbindung. Keine Setup-Geheimnisse oder Aktivierungscodes an Ditto geben.
 
 **Bestehende Projekte erhalten.** SwiftData-Modell, Ordnerstruktur und Bundle-ID bleiben gleich. Die neuen Felder im Schnittplan sind optional. Vor dem Update ein Gerätebackup erstellen und die vorhandene App nicht löschen. Bei Signulous dieselbe Bundle-ID, Signieridentität und App-Gruppe beibehalten. Eine Neuinstallation oder geänderte Identität kann den Zugriff auf den bisherigen App-Container und den Schlüsselbund verhindern.
 
-**Ditto-Build.** Xcode 26, Scheme `PocketStudio`, Konfiguration Release, generisches iOS-Gerät, Bundle-ID `studio.pocket.creator`, Version 2.0 (2). Für die unsignierte IPA im Stammordner auf einem Mac ausführen.
+**Ditto-Build.** Xcode 26, Scheme `PocketStudio`, Konfiguration Release, generisches iOS-Gerät, Bundle-ID `studio.pocket.creator`, Version 2.1 (3). Für die unsignierte IPA im Stammordner auf einem Mac ausführen.
 
 ```bash
 set -euo pipefail
@@ -26,12 +30,12 @@ unzip -tq "$out/PocketStudio-unsigned.ipa"
 echo "$out/PocketStudio-unsigned.ipa"
 ```
 
-Die Signierung übernimmt Joel. Keine Zertifikate oder Zugangsdaten ins Repository legen.
+Für die zweite IPA denselben Block mit frischem Ausgabeordner ausführen. Dabei `-scheme PocketStudioLocal -configuration Local`, den Produktpfad `Local-iphoneos/PocketStudio.app` und den Archivnamen `PocketStudioLocal-unsigned.ipa` verwenden. Eine explizite Angabe von Release würde das Local-Scheme überschreiben. Die Signierung übernimmt Joel. Keine Zertifikate oder Zugangsdaten ins Repository legen.
 
 ## Einstieg in Xcode
 
 1. Auf einem Mac mit Xcode 26 oder neuer und dem iOS-26-SDK `PocketStudio.xcodeproj` öffnen. Das gemeinsame Scheme heißt `PocketStudio`.
-2. Im App-Target unter Signing & Capabilities ein eigenes Team und bei Bedarf eine freie Bundle-ID eintragen. Das Projekt verwendet automatische Signierung und generiert die Info.plist aus den Build-Einstellungen.
+2. Im App-Target unter Signing & Capabilities ein eigenes Team und für bestehende Installationen die Bundle-ID unverändert lassen. Das Projekt verwendet automatische Signierung und generiert die Info.plist aus den Build-Einstellungen.
 3. Ein iPhone mit iOS 26 oder einen installierten Simulator wählen. Mit ⌘R starten und mit ⌘U die Tests ausführen. Für lokale KI, Berechtigungen und Hardware-Encoder ein echtes Gerät verwenden.
 4. Zum Einstieg lässt sich `Tests/Fixture.mp4` über Dateien importieren. Die Datei enthält ein bewegtes Testmuster und einen Prüfton mit Pause. Für Untertitel wird ein eigenes Video mit Sprache benötigt.
 
@@ -84,7 +88,7 @@ Untertitel lassen sich in der Timeline öffnen. Die Hervorhebung folgt den von S
 
 Die Vorschau und der Export benutzen eine gemeinsame AVMutableComposition mit Core-Image-Filtern und Audiomix. Die Bearbeitungsvorschau hat eine kurze Kante von 540 Pixeln. Ein begrenzter Cache hält gerenderte Textvarianten vor. Die Plattformmarkierungen sind ungefähre Sicherheitsbereiche für TikTok, Reels und Shorts und erscheinen nur in der Vorschau.
 
-Im Exportdialog MP4 mit H.264 oder HEVC, 720, 1080 oder 2160 Pixeln an der kurzen Kante und 24, 30 oder 60 Bildern/s wählen. 4K setzt mindestens eine Quelle mit mindestens 2160 Pixeln an der kurzen Kante voraus, 60 fps mindestens eine Quelle mit nominell 59 fps oder mehr. AVAssetReader und AVAssetWriter schreiben das angeforderte Raster mit explizitem Codec und AAC-Ton. Vorschau und Export verwenden einen eigenen AVVideoCompositing-Renderer mit identischen Schnittzeiten und Transformationen. Die App kontrolliert Abspielbarkeit, Auflösung, Dauer, Codec, erwartete Spuren und ein decodiertes Bild. Die Bildrate wird im nativen Test geprüft. Diese Laufzeitprüfung misst keine Lautstärke. Stumme Originale bleiben ohne zusätzliche Musik stumm.
+Im Exportdialog MP4 mit H.264 oder HEVC, 720, 1080 oder 2160 Pixeln an der kurzen Kante und 24, 30 oder 60 Bildern/s wählen. 4K setzt mindestens eine Quelle mit mindestens 2160 Pixeln an der kurzen Kante voraus, 60 fps mindestens eine Quelle mit nominell 59 fps oder mehr. AVAssetReader und AVAssetWriter schreiben das angeforderte Raster mit explizitem Codec und AAC-Ton. Die Editorvorschau spielt unveränderte Einzelclips direkt ab. Bei Schnitten und Formatänderungen nutzt die App native Layer-Instruktionen, bei Farbkorrektur und sichtbaren Ebenen den Core-Image-Compositor. Bei einem Fehler im Reader/Writer-Pfad versucht die App einen Systemexport. Beide Pfade prüfen Abspielbarkeit, Auflösung, Bildrate, Dauer, Codec, erwartetes Tonende, AAC-Decodierung und Videobilder am Anfang, in der Mitte und nahe dem Ende. Diese Laufzeitprüfung misst keine Lautstärke. Stumme Originale bleiben ohne zusätzliche Musik stumm.
 
 - Fotos werden mit PhotosPicker ausgewählt. Die Berechtigung zum Hinzufügen in Fotos wird erst beim Speichern angefragt. Dateien sind über den Systemdialog zugänglich. Die App benötigt kein Mikrofon.
 - Die App sendet keine Medien an einen eigenen Server. Im Produktivbetrieb werden für die Kontoverwaltung und Credits unter anderem Projekt-IDs und Dateiprüfsummen übermittelt. Systemdienste können ausgewählte Dateien aus iCloud laden. Gerätebackups und bewusstes Teilen folgen den Systemeinstellungen.
@@ -108,7 +112,18 @@ Im Exportdialog MP4 mit H.264 oder HEVC, 720, 1080 oder 2160 Pixeln an der kurze
 | Tests | Native XCTest-Integration und synthetischer Testfilm |
 | Checks | Plattformunabhängige Swift-Prüfungen und FFmpeg-Kontrolllauf |
 
+## Gerätetest für den Abbruch bei 00:00
+
+1. Auf einem Test-iPhone das Local-Scheme verwenden. Animation beim Kaltstart sowie auf der Startseite beobachten. „Bewegung reduzieren“ deaktiviert die Bewegung. Der iOS-Launchscreen selbst bleibt systembedingt statisch.
+2. Dasselbe Kameraoriginal einmal aus Fotos und einmal aus Dateien öffnen. Im Projekt die Werkzeugleiste bis „Diagnose“ wischen. Dauer, Drehung, Codec, Tonspuren und Ausgabegerät prüfen. Bei einem Fehler mit „Kopieren“ den Fehlerbericht sichern und vor Weitergabe auf private Angaben prüfen.
+3. Medienlautstärke aufdrehen, Stummodus aktivieren, Original und Schnitt über den Lautsprecher anhören. Anfang, Sprung in die Mitte, Schnitt bei 41 Sekunden, Wiedergabe bis zum Schluss, Undo und erneutes Öffnen prüfen. Zusätzlich mit Frontkamera, Querformat, Hochformat, HEVC/HDR und H.264 wiederholen.
+4. Für den automatischen Langtest auf einem dedizierten Testgerät über Xcode eine Kopie des Kameraoriginals in Documents des Testcontainers bereitstellen. Im lokalen Test-Scheme unter Test → Environment Variables `POCKET_CAMERA_FILE` auf dessen Dateinamen setzen. Nur `StudioTests/testDeviceCameraMovie` ausführen. Das Original muss mindestens 80 Sekunden lang sein und hörbaren Ton haben. Der Test prüft Player-Fortschritt, Layer-Bereitschaft, aktivierte Audiospur, sechs 1080p30-Ausgaben mit Audiopegel und Wiedergabe nahe dem Ende. Ohne Gerät oder Dateinamen wird er übersprungen.
+5. Optional `POCKET_TEST_PHOTOS=1` für diesen Einzeltest setzen. Er legt sechs Videos in Fotos ab. Die Berechtigung vor Ort erteilen und anschließend alle Ergebnisse in Fotos mit Bild und Ton öffnen. Die Rückmeldung der Fotos-API allein belegt keine hörbare Wiedergabe.
+
 ## Testprotokoll
+
+`python3 Checks/long_media.py` mit FFmpeg 7 erzeugt zwei synthetische MOV-Dateien mit 82 Sekunden, 29,97 fps und Prüfton. Die H.264-Quelle hat eine 90°-Displaymatrix. Der HEVC-Clip ist quer. Beide werden mit FFmpeg zu 1080p30 mit AAC gewandelt und vollständig dekodiert. Optional kann ein lokales Kameraoriginal als Pfad übergeben werden. Dieser Kontrolltest führt keinen iOS-Code aus.
+
 
 **Ausgeführt unter Linux mit Swift 6.1.2.** Die Swift-Dateien wurden syntaktisch geparst. Nur Timeline.swift und der zugehörige Testtreiber wurden kompiliert und ausgeführt. Die Apple-Frameworks konnten hier nicht typgeprüft werden.
 

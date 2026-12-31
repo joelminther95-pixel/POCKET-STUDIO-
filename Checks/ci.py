@@ -32,14 +32,14 @@ def select_iphone(data):
 
 
 def verify(data):
-    required = {"testImportAnalysisAndExport", "testProjectPersistence", "testPreviewAndTutorial"}
+    required = {"testImportAnalysisAndExport", "testProjectPersistence", "testPreviewAndTutorial", "testBuildAndOrientation", "testOriginalAndNativeEdit"}
     nodes = list(data["testNodes"])
     while nodes:
         node = nodes.pop()
         nodes.extend(node.get("children", []))
         if node.get("nodeType") == "Test Case":
             name = node["name"].split("(")[0].split(".")[-1]
-            if node.get("result") == "Skipped" and name == "testPhotoLibraryWrite":
+            if node.get("result") == "Skipped" and name in {"testPhotoLibraryWrite", "testDeviceCameraMovie"}:
                 continue
             if node.get("result") != "Passed":
                 raise SystemExit(f"Test nicht bestanden: {name}")

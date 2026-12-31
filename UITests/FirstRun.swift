@@ -1,3 +1,4 @@
+import UIKit
 import XCTest
 
 final class FirstRun: XCTestCase {
@@ -11,6 +12,12 @@ final class FirstRun: XCTestCase {
       let ready = expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: button)
       wait(for: [ready], timeout: 15)
       button.tap()
+    }
+    XCTAssertTrue(app.buttons["Studio ausprobieren"].firstMatch.waitForExistence(timeout: 10))
+    if !UIAccessibility.isReduceMotionEnabled {
+      let first = app.screenshot().pngRepresentation
+      Thread.sleep(forTimeInterval: 0.55)
+      XCTAssertNotEqual(first, app.screenshot().pngRepresentation, "Startansicht bleibt statisch")
     }
     tap("Studio ausprobieren")
     tap("Weiter")

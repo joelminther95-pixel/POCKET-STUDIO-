@@ -5,10 +5,13 @@ import Security
 import SwiftUI
 
 enum Service {
-  // Ditto test configuration. For production set localTest to false AND provide
-  // your HTTPS origin here. Never place setup credentials in this file.
-  static let localTest = true
-  static let origin = ""
+  #if POCKET_LOCAL
+    static let localTest = true
+    static let origin = ""
+  #else
+    static let localTest = false
+    static let origin = "https://pocket-studio-auth.joelminther1.workers.dev"
+  #endif
   static var url: URL? {
     guard let u = URL(string: origin), u.scheme == "https", u.host != nil, u.user == nil,
       u.password == nil,

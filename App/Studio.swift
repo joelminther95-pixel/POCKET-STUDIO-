@@ -33,6 +33,7 @@ extension View {
       isPresented: Binding(
         get: { !message.wrappedValue.isEmpty }, set: { if !$0 { message.wrappedValue = "" } })
     ) {
+      Button("Kopieren") { UIPasteboard.general.string = message.wrappedValue }
       Button("OK") { message.wrappedValue = "" }
     } message: {
       Text(message.wrappedValue)
@@ -152,13 +153,7 @@ struct Home: View {
           LinearGradient(
             colors: [Color(red: 0.12, green: 0.08, blue: 0.26), .indigo, .blue],
             startPoint: .bottomLeading, endPoint: .topTrailing)
-          ForEach(0..<6, id: \.self) { i in
-            RoundedRectangle(cornerRadius: 30).stroke(
-              .white.opacity(0.13 + 0.07 * Double(i)), lineWidth: 1.5
-            )
-            .frame(width: 108, height: 158).rotationEffect(.degrees(Double(i) * 11 - 24)).offset(
-              x: 168 + CGFloat(i) * 9, y: -38)
-          }
+          StudioMotion().offset(x: 144, y: -24)
           VStack(alignment: .leading, spacing: 10) {
             Image(systemName: "plus").font(.title2.bold()).frame(width: 52, height: 52)
               .glassEffect()
@@ -321,7 +316,7 @@ struct ImportedVideo: Transferable {
   let url: URL
   static var transferRepresentation: some TransferRepresentation {
     FileRepresentation(importedContentType: .movie) { file in
-      let url = Files.temp(file.file.pathExtension)
+      let url = Files.temp(file.file.pathExtension.isEmpty ? "mov" : file.file.pathExtension)
       try FileManager.default.copyItem(at: file.file, to: url)
       return ImportedVideo(url: url)
     }

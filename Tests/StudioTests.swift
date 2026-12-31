@@ -146,4 +146,116 @@ final class StudioTests: XCTestCase {
     defer { try? FileManager.default.removeItem(at: url) }
     try await Files.save(url)
   }
+  func testBuildAndOrientation() {
+    #if POCKET_LOCAL
+      XCTAssertTrue(Service.localTest)
+      XCTAssertNil(Service.url)
+    #else
+      XCTAssertFalse(Service.localTest)
+      XCTAssertEqual(Service.url?.host, "pocket-studio-auth.joelminther1.workers.dev")
+    #endif
+    let clip = Clip(file: "clip.mov", length: 82, upper: 82)
+    let sensor = CGSize(width: 1920, height: 1080)
+    for angle in [0.0, 90, 180, 270] {
+      let rotation = CGAffineTransform(rotationAngle: angle * .pi / 180)
+        .concatenating(.init(translationX: 1080, y: 1920))
+      for format in Format.allCases {
+        let size = format.size(1080)
+        let transform = Engine.placement(sensor, rotation, size, clip, 41)
+        let frame = CGRect(origin: .zero, size: sensor).applying(transform)
+        XCTAssertEqual(frame.midX, size.width / 2, accuracy: 0.001)
+        XCTAssertEqual(frame.midY, size.height / 2, accuracy: 0.001)
+        XCTAssertGreaterThanOrEqual(frame.width + 0.001, size.width)
+        XCTAssertGreaterThanOrEqual(frame.height + 0.001, size.height)
+      }
+    }
+  }
+
+  @MainActor func testOriginalAndNativeEdit() async throws {
+    let source = try XCTUnwrap(
+      Bundle(for: Self.self).url(forResource: "Fixture", withExtension: "mp4"))
+    let folder = Files.folder(UUID())
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let take = try await Files.video(source, to: folder)
+    var m = Movie(clips: [take])
+    let original = try await Engine.preview(m, folder)
+    XCTAssertTrue(original.asset is AVURLAsset)
+    XCTAssertNil(original.videoComposition)
+    m.split(0, at: 2)
+    let edit = try await Engine.preview(m, folder)
+    XCTAssertEqual(edit.videoComposition?.instructions.count, 2)
+    XCTAssertNil(edit.videoComposition?.customVideoCompositorClass)
+    try MediaDiagnostics.activate()
+    XCTAssertEqual(AVAudioSession.sharedInstance().category, .playback)
+    for item in [original, edit] {
+      try await checkPlayback(item, at: 0)
+    }
+  }
+
+  @MainActor private func checkPlayback(_ item: AVPlayerItem, at start: Double) async throws {
+    let player = AVPlayer(playerItem: item)
+    let layer = AVPlayerLayer(player: player)
+    layer.frame = CGRect(x: 0, y: 0, width: 270, height: 480)
+    defer {
+      player.pause()
+      layer.player = nil
+    }
+    if start > 0 {
+      let ok = await player.seek(to: timecode(start), toleranceBefore: .zero, toleranceAfter: .zero)
+      XCTAssertTrue(ok)
+    }
+    player.play()
+    for _ in 0..<240 {
+      try await Task.sleep(for: .milliseconds(50))
+      if item.status == .failed { break }
+      if layer.isReadyForDisplay && player.currentTime().seconds > start + 1 {
+        XCTAssertFalse(player.isMuted)
+        XCTAssertTrue(item.tracks.contains { $0.isEnabled && $0.assetTrack?.mediaType == .audio })
+        return
+      }
+    }
+    XCTFail(MediaDiagnostics.playback(player, item))
+  }
+
+  @MainActor func testDeviceCameraMovie() async throws {
+    #if targetEnvironment(simulator)
+      throw XCTSkip("Kamera-Langtest nur auf einem physischen iPhone.")
+    #else
+      guard let name = ProcessInfo.processInfo.environment["POCKET_CAMERA_FILE"], !name.isEmpty
+      else {
+        throw XCTSkip("Kameraoriginal in Documents und POCKET_CAMERA_FILE erforderlich.")
+      }
+      let source = URL.documentsDirectory.appending(path: name)
+      let folder = Files.folder(UUID())
+      defer { try? FileManager.default.removeItem(at: folder) }
+      let clip = try await Files.video(source, to: folder)
+      XCTAssertGreaterThanOrEqual(clip.duration, 80)
+      var m = Movie(clips: [clip])
+      try MediaDiagnostics.activate()
+      let item = try await Engine.preview(m, folder)
+      try await checkPlayback(item, at: 0)
+      m.split(0, at: 41)
+      let edit = try await Engine.preview(m, folder)
+      try await checkPlayback(edit, at: 40.5)
+      for format in Format.allCases {
+        m.format = format
+        for hevc in [false, true] {
+          let p = try await Engine.prepare(m, folder, pixels: 1080, fps: 30, exporting: true)
+          XCTAssertTrue(p.sound)
+          let url = try await Engine.export(p, hevc: hevc) { _ in }
+          defer { try? FileManager.default.removeItem(at: url) }
+          let asset = AVURLAsset(url: url)
+          let audio = try await asset.loadTracks(withMediaType: .audio)
+          let track = try XCTUnwrap(audio.first)
+          let exported = Clip(file: url.lastPathComponent, length: m.duration, upper: m.duration)
+          let levels = try await Analyzer.audio(asset, track, exported) { _, _ in }
+          XCTAssertGreaterThan(levels.max() ?? 0, 0.001)
+          try await checkPlayback(AVPlayerItem(asset: asset), at: m.duration - 3)
+          if ProcessInfo.processInfo.environment["POCKET_TEST_PHOTOS"] == "1" {
+            try await Files.save(url)
+          }
+        }
+      }
+    #endif
+  }
 }
